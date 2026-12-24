@@ -64,7 +64,11 @@ struct Ink {
     func text(_ s: String, _ px: CGFloat, _ at: CGPoint, _ color: Color = .white, weight: Font.Weight = .heavy, anchor: UnitPoint = .center) {
         var c = g
         c.addFilter(.shadow(color: .black.opacity(0.75), radius: px * 0.10, x: 0, y: px * 0.03))
-        c.draw(Text(s).font(font(px, weight)).monospacedDigit().foregroundStyle(color), at: at, anchor: anchor)
+        // The system keeps every font size it has ever seen. Growing and shrinking words would add new ones for ever,
+        // so they are drawn at the nearest of a few sizes and scaled.
+        let step = pow(1.3, (log(max(px, 1)) / log(1.3)).rounded())
+        c.translateBy(x: at.x, y: at.y); c.scaleBy(x: px / step, y: px / step)
+        c.draw(Text(s).font(font(step, weight)).monospacedDigit().foregroundStyle(color), at: .zero, anchor: anchor)
     }
     func pill(_ r: CGRect, _ color: Color = .black.opacity(0.45)) { g.fill(Path(roundedRect: r, cornerRadius: r.height / 2), with: .color(color)) }
 }

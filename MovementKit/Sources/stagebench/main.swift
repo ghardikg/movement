@@ -154,11 +154,28 @@ func save(_ i: CGImage?, _ path: String) {
     }
 }
 
+/// Plays a saved round again, every hit with its reason, and the same movements under stricter and kinder collision rules.
+func replay(_ path: String) throws {
+    let log = try JSONDecoder().decode(OverdriveLog.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    var top = -1
+    print("\(log.date), \(log.settings.mode.title), \(log.settings.difficulty.name), \(log.camera)")
+    let run = log.replay { r in
+        for e in r.events where e.id > top {
+            top = e.id
+            if case let .hit(part, at, _) = e.kind { print(String(format: "%6.1f s  player %d hit on the %@ by %@, at %.2f %.2f", e.time, e.player + 1, "\(part)", r.obstacles.first { $0.id == e.obstacle }.map { "\($0.pattern)" } ?? "?", at.x, at.y)) }
+        }
+    }
+    func line(_ name: String, _ r: OverdriveRun) { print(name, r.scores.sorted { $0.key < $1.key }.map { "player \($0.key + 1): \($0.value.score) points, \($0.value.avoided) avoided, \($0.value.hits) hits, \($0.value.unseen) not seen" }.joined(separator: "; ")) }
+    line("as played:", run)
+    for f in [0.0, 0.1] { var rules = log.settings.rules; rules.forgiveness = f; line("forgiveness \(f):", log.replay(rules)) }
+}
+
 let args = CommandLine.arguments
 switch args.dropFirst().first {
 case "pictures" where args.count > 2: await pictures(args[2])
 case "covers" where args.count > 2: await covers(args[2])
+case "replay" where args.count > 2: try replay(args[2])
 case "speed": await speed()
 case "film" where args.count > 2: try await film(args[2], seconds: args.count > 3 ? Double(args[3]) ?? 40 : 40)
-default: print("stagebench pictures <folder> | speed | film <file.mp4> [seconds]")
+default: print("stagebench pictures <folder> | covers <folder> | replay <round.json> | speed | film <file.mp4> [seconds]")
 }

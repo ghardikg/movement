@@ -35,7 +35,7 @@ It is the default on the iPhone. To check or change it: **Camera check** on the 
 5. **Hands (30 s).** On the results, raise a hand and choose Play again by resting on it. In a game, hold your left arm out and down to pause.
 6. **Lumen Run (1 min).** Do punches register now? "How it went" lists every miss with its reason.
 
-Worth writing down: the room's light, distance, which camera, and the time of anything unfair. Rounds are saved as joint positions, so I can replay them.
+Worth writing down: the room's light, distance, which camera, and the time of anything unfair. The last 10 rounds of each game are saved as joint positions, never pictures, in `~/Library/Application Support/Movement/Playtests` and can be judged again with `swift run --scratch-path /tmp/movement-build stagebench replay <round.json>` in `MovementKit`.
 
 ## Only a real test can answer
 
