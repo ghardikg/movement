@@ -27,7 +27,7 @@ public struct OverdriveHUD: View {
     @MainActor public static func draw(_ g: GraphicsContext, _ size: CGSize, _ run: OverdriveRun, _ scene: StageScene, _ now: Double, names: [String], debug: Bool = false) {
         let ink = Ink(g: g, size: size), h = ink.h, t = run.time(at: now), pad = h * 0.045, W = Vec(size.width, size.height)
         guard run.state != .over else { return }
-        let ids = run.spaces.keys.sorted()
+        let ids = run.seats
         for (n, id) in ids.enumerated() {
             guard let s = run.scores[id], let space = run.spaces[id] else { continue }
             let isLeft = n == 0, x = isLeft ? pad : size.width - pad, a: UnitPoint = isLeft ? .leading : .trailing, dir: CGFloat = isLeft ? 1 : -1, tint = Color(Tone.player(n))
@@ -48,7 +48,7 @@ public struct OverdriveHUD: View {
                 for i in 0..<max(3, lives) { life(g, CGPoint(x: lx + ld * (q / 2 + CGFloat(i) * q * 1.35), y: ly), q, i < lives) }
             }
             for p in popups(run, id, t) {
-                let c = scene.screen(space.camera(SIMD3(0, 1.0, 0)), W), top = h * (ids.count > 1 ? 0.34 : 0.2), rise = h * 0.09 * CGFloat(p.age), fade = min(1, (0.9 - p.age) * 3), pop = 1 + 0.35 * max(0, 1 - p.age * 8)
+                let c = scene.screen(space.camera(SIMD3(0, 1.35, 0)), W), top = h * (ids.count > 1 ? 0.3 : 0.14), rise = h * 0.09 * CGFloat(p.age), fade = min(1, (0.9 - p.age) * 3), pop = 1 + 0.35 * max(0, 1 - p.age * 8)
                 ink.text(p.text, h * 0.05 * pop, CGPoint(x: c.x, y: max(top, c.y - rise)), p.color.opacity(fade))
                 if !p.points.isEmpty { ink.text(p.points, h * 0.034, CGPoint(x: c.x, y: max(top, c.y - rise) + h * 0.047), .white.opacity(fade), weight: .bold) }
             }
@@ -65,7 +65,7 @@ public struct OverdriveHUD: View {
             ink.text("\(n)", h * (0.26 + 0.05 * k), CGPoint(x: mid, y: size.height * 0.42), Color(Tone.cyan).opacity(0.5 + 0.5 * k))
             ink.text(run.settings.mode.title, h * 0.045, CGPoint(x: mid, y: size.height * 0.62))
         case let .waiting(p):
-            banner(ink, ids.count > 1 ? "\(names.indices.contains(p) ? names[p] : "Player \(p + 1)"), step back into view" : "Step back into view", "The game waits for you")
+            banner(ink, ids.count > 1 ? "\(names.indices.contains(ids.firstIndex(of: p) ?? 9) ? names[ids.firstIndex(of: p)!] : "Player \(p + 1)"), step back into view" : "Step back into view", "The game waits for you")
         case .paused: banner(ink, "Paused", "Press space to go on")
         case .running:
             if run.settings.mode == .tutorial, run.lesson < OverdriveRun.lessons.count {

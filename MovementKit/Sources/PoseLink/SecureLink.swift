@@ -62,7 +62,8 @@ public struct PairingCode: Sendable, Equatable {
     }
 }
 
-enum Wire: UInt8 { case hello = 1, welcome, sealed }
+/// `video` is newer than the rest. An app that does not know it ignores those packets.
+enum Wire: UInt8 { case hello = 1, welcome, sealed, video }
 enum Verdict: UInt8 { case waiting, accepted, refused, busy }
 
 struct Hello {
@@ -108,6 +109,8 @@ struct SecureChannel {
     private var newest: UInt64 = 0
     /// Six digits both screens show. Equal digits mean nobody sits in between.
     let code: String
+    /// The same agreement gives video a key of its own.
+    let video: VideoChannel
 
     init?(mine: LinkIdentity, theirs: Data, clientSalt: Data, hostSalt: Data, isHost: Bool) {
         guard let their = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: theirs),
@@ -118,11 +121,12 @@ struct SecureChannel {
         }
         let up = key("movement phone to mac"), down = key("movement mac to phone")
         out = isHost ? down : up; into = isHost ? up : down
+        video = VideoChannel(key: key("movement video phone to mac"))
         let digits = key("movement code").withUnsafeBytes { $0.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } } % 1_000_000
         code = String(format: "%03d %03d", digits / 1000, digits % 1000)
     }
 
-    private static func nonce(_ n: UInt64) -> ChaChaPoly.Nonce {
+    fileprivate static func nonce(_ n: UInt64) -> ChaChaPoly.Nonce {
         try! ChaChaPoly.Nonce(data: Data(count: 4) + withUnsafeBytes(of: n.bigEndian) { Data($0) })
     }
 
@@ -141,6 +145,36 @@ struct SecureChannel {
         guard n > newest, let box = try? ChaChaPoly.SealedBox(nonce: Self.nonce(n), ciphertext: b[9..<(b.count - 16)], tag: b.suffix(16)),
               let body = try? ChaChaPoly.open(box, using: into, authenticating: b.prefix(9)) else { return nil }
         newest = n
+        return body
+    }
+}
+
+/// Video pieces, phone to Mac only. They have their own key and count, because a body packet overtaken by a video piece
+/// would otherwise be thrown away as old. Pieces may also overtake each other, which here does no harm.
+struct VideoChannel {
+    private static let window: UInt64 = 2048
+    let key: SymmetricKey
+    private var sent: UInt64 = 0, newest: UInt64 = 0
+    /// The last count seen in each slot, so nothing is accepted twice.
+    private var seen = [UInt64](repeating: 0, count: Int(Self.window))
+    init(key: SymmetricKey) { self.key = key }
+
+    mutating func seal(_ body: Data) -> Data? {
+        sent += 1
+        let head = Data([Wire.video.rawValue]) + withUnsafeBytes(of: sent.bigEndian) { Data($0) }
+        guard let box = try? ChaChaPoly.seal(body, using: key, nonce: SecureChannel.nonce(sent), authenticating: head) else { return nil }
+        return head + box.ciphertext + box.tag
+    }
+
+    /// Nil for anything forged, repeated or very old.
+    mutating func open(_ packet: Data) -> Data? {
+        let b = Data(packet)
+        guard b.count >= 25, b[0] == Wire.video.rawValue else { return nil }
+        let n = b[1..<9].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }, slot = Int(n % Self.window)
+        guard n > 0, n > newest || newest - n < Self.window, seen[slot] != n,
+              let box = try? ChaChaPoly.SealedBox(nonce: SecureChannel.nonce(n), ciphertext: b[9..<(b.count - 16)], tag: b.suffix(16)),
+              let body = try? ChaChaPoly.open(box, using: key, authenticating: b.prefix(9)) else { return nil }
+        seen[slot] = n; newest = max(newest, n)
         return body
     }
 }

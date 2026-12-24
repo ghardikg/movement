@@ -9,7 +9,9 @@ extension AppModel {
     /// The camera picture with everything the chosen game draws over it.
     func stageScene() -> StageScene {
         let now = hostTime()
-        var s = StageScene(image: frame?.image?.buffer, aspect: frame?.aspect ?? 16.0 / 9, fieldOfView: engine.camera.horizontalFieldOfView, look: look, time: now)
+        // A lost picture on the way from the iPhone must not flash the screen black.
+        if let i = frame?.image { lastPicture = (i, now) } else if now - lastPicture.time > 1 { lastPicture.image = nil }
+        var s = StageScene(image: lastPicture.image?.buffer, aspect: frame?.aspect ?? 16.0 / 9, fieldOfView: fieldOfView, look: look, time: now)
         if phase == .calibrating { s.dim = 0.05; s.blur = 0; zones(&s, now) } else if phase == .results { s.blur = max(s.blur, 0.4) } else if game == .overdrive, let run {
             var p = OverdrivePainter(look: look); p.showsDebug = showsHits
             p.paint(run, into: &s, now: now)
@@ -104,7 +106,7 @@ struct StagePane: View {
         return run.settings.mode == .tutorial ? "Tutorial done" : ""
     }
     private func name(_ id: Int, _ run: OverdriveRun) -> String {
-        let seat = run.spaces.keys.sorted { run.spaces[$0]!.home.x < run.spaces[$1]!.home.x }.firstIndex(of: id) ?? 0
+        let seat = run.seats.firstIndex(of: id) ?? 0
         return model.seatNames[seat]
     }
 

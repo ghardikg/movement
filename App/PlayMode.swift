@@ -26,7 +26,7 @@ enum PlayMode: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .macStandalone: "This Mac watches you and shows the game. Connect the TV with HDMI."
-        case .phoneController: "The iPhone tracks you and sends only joint positions over Wi-Fi. Connect the TV to the Mac with HDMI."
+        case .phoneController: "The iPhone films and tracks you, and sends both to this Mac over your own Wi-Fi, encrypted. Connect the TV to the Mac with HDMI."
         case .phoneStandalone: "No computer. Mirror to the TV with AirPlay."
         }
     }
@@ -43,13 +43,21 @@ enum PlayMode: String, CaseIterable, Identifiable {
 struct HostNote: Codable, Equatable {
     var phase: UInt8, isActive: Bool, players: Int, side: String
     var seed: UInt32, level: Int, song: Double
+    /// Asks for the camera picture too. Missing from Macs with an older version.
+    var wantsVideo: Bool?
+    /// The iPhone lens to use.
+    var lens: String?
 }
 struct PhoneNote: Codable, Equatable {
-    enum Command: String, Codable { case play, pause, leave, front, back }
+    enum Command: String, Codable { case play, pause, leave, front, back, lens }
     /// Rises with each button press. The Mac acts once per number.
     var number = 0
     var command: Command?
     var camera = ""
+    /// The lens asked for with `.lens`, the lenses there are, and how much the one in use sees, in degrees.
+    var lens: String?
+    var lenses: [String]?
+    var fieldOfView: Double?
 }
 
 enum LinkMessage {

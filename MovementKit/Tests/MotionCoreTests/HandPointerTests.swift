@@ -38,7 +38,7 @@ import Testing
         let down = Vec(-0.36 - 0.9, -0.9)
         hold(down, rest, 0.8); hold(Vec(-0.45, -1.25), rest, 1); #expect(got.isEmpty)
         hold(down, rest, 3); #expect(got == [.pause])
-        hold(Vec(-0.4, 1.24), Vec(0.4, 1.24), 2); #expect(got == [.pause, .again])
+        hold(Vec(-0.4, 1.7), Vec(0.4, 1.7), 2); #expect(got == [.pause, .again])
         got = []; hold(Vec(-1.5, 0), Vec(1.5, 0), 3); hold(Vec(-0.1, 0.04), Vec(0.1, 0.04), 3); hold(Vec(-0.45, -1.25), rest, 3); #expect(got.isEmpty)
     }
 }

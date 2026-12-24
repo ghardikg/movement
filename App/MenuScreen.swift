@@ -268,6 +268,12 @@ private struct SettingsScreen: View {
                             StageButton(id: "theme.\(t.id)", action: { if let v = StageLook.Theme(rawValue: t.id) { model.look.theme = v } }) { ChipLabel(text: open ? t.id.capitalized : "Level \(t.level)", symbol: open ? nil : "lock.fill", s: s, isOn: model.look.theme.rawValue == t.id, isOver: $0) }.disabled(!open)
                         }
                     }
+                    head("Tracking").padding(.top, s(0.01))
+                    HStack(spacing: s(0.008)) {
+                        StageButton(id: "diag", action: { model.openDiagnostics() }) { ChipLabel(text: "Diagnostics", s: s, isOver: $0) }
+                        StageButton(id: "bench", action: { model.openBenchmark() }) { ChipLabel(text: "Benchmark", s: s, isOver: $0) }
+                        StageButton(id: "delay", action: { model.openDelayTest() }) { ChipLabel(text: "TV delay", s: s, isOver: $0) }
+                    }
                 }
                 VStack(alignment: .leading, spacing: s(0.022)) {
                     head("Effects")
@@ -280,10 +286,6 @@ private struct SettingsScreen: View {
                             GridRow { quality(.balanced); quality(.high) }
                         }
                     }
-                    head("Tracking").padding(.top, s(0.01))
-                    StageButton(id: "diag", action: { model.openDiagnostics() }) { ChipLabel(text: "Diagnostics", symbol: "waveform.path.ecg", s: s, isOver: $0) }
-                    StageButton(id: "bench", action: { model.openBenchmark() }) { ChipLabel(text: "Benchmark", symbol: "stopwatch", s: s, isOver: $0) }
-                    StageButton(id: "delay", action: { model.openDelayTest() }) { ChipLabel(text: "Measure TV delay", symbol: "timer", s: s, isOver: $0) }
                 }
             }
             Spacer(minLength: 0)

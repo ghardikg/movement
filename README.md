@@ -19,6 +19,7 @@ The first screen remembers the mode, camera, screen, players, level and TV delay
 | `MovementKit/Sources/GameCore` | Lumen Run rules, charts, the snapshot format | camera, drawing, network |
 | `MovementKit/Sources/GameRender` | Draws a snapshot | camera, network |
 | `MovementKit/Sources/PoseLink` | Encrypted iPhone-to-Mac link, and the older phone-to-TV link | what the packets mean |
+| `MovementKit/Sources/VideoLink` | Camera picture from iPhone to Mac: hardware codec, repair of lost pieces, pairing with bodies | sockets, screens, games |
 | `MediaPipeBackend` | Google MediaPipe behind the same detector interface | everything else |
 | `App`, `TV` | The iPhone app, and the TV app for Apple TV or a Mac | |
 

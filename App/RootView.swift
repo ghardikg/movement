@@ -30,7 +30,7 @@ struct RootView: View {
         .alert("Connect to \(offered?.name ?? "")?", isPresented: Binding(get: { offered != nil }, set: { if !$0 { offered = nil } }), presenting: offered) { code in
             Button("Connect") { model.mode = .phoneController; model.openController(); model.controller.connect(code) }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("This iPhone will send your joint positions to it, never video. Only continue if this is your Mac.") }
+        } message: { _ in Text("This iPhone will send it your camera picture and joint positions while you play, encrypted and only over your own network. Only continue if this is your Mac.") }
         #endif
     }
 

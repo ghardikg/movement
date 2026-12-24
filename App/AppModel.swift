@@ -74,8 +74,9 @@ final class AppModel {
     private func write<T: Encodable>(_ v: T, _ key: String) { if let d = try? JSONEncoder().encode(v) { save(d, key) } }
 
     /// How many people the chosen game and mode are for.
-    var activePlayers: Int { game == .overdrive ? overdrive.mode.players : playerCount }
+    var activePlayers: Int { screen != .controller && game == .overdrive ? overdrive.mode.players : playerCount }
 
+    @ObservationIgnored var lastPicture: (image: CameraImage?, time: Double) = (nil, 0)
     @ObservationIgnored var run: OverdriveRun?
     @ObservationIgnored var log: OverdriveLog?
     @ObservationIgnored lazy var lumenPainter = LumenPainter(look: look)
@@ -185,7 +186,7 @@ final class AppModel {
         watchCameras()
         #endif
         // A moment later, once the window exists.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { self.openRequestedScreen() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { self.openRequestedScreen(); if self.handsFree, self.screen == .home { self.refreshMenuCamera() } } }
         #if DEBUG
         // `-logTiming YES` prints every delay stage, the score and the phase every 2 seconds.
         if UserDefaults.standard.bool(forKey: "logTiming") {
@@ -197,7 +198,7 @@ final class AppModel {
                     let hits = self.snapshot.players.map { "\($0.score) points, combo \($0.combo), best \($0.bestCombo), \($0.stars) stars" }
                     var link = ""
                     #if os(macOS)
-                    if self.mode == .phoneController { let q = self.remote.quality; link = String(format: " rtt %.2f lost %.3f", q.roundTrip ?? -1, q.lost) + " \(self.remote.state)" }
+                    if self.mode == .phoneController { let q = self.remote.quality; link = String(format: " rtt %.2f lost %.3f", q.roundTrip ?? -1, q.lost) + " \(self.remote.state) video \(self.remote.video)" }
                     #else
                     link = " \(self.controller.state)"
                     #endif
@@ -241,6 +242,10 @@ final class AppModel {
     }
 
     private func openRequestedScreen() {
+        #if DEBUG
+        // `-overdriveMode versus` for checks.
+        if let m = UserDefaults.standard.string(forKey: "overdriveMode").flatMap(OverdriveMode.init) { overdrive.mode = m }
+        #endif
         switch UserDefaults.standard.string(forKey: "screen") {
         case "play": play()
         case "setup": openSetup()
@@ -350,6 +355,14 @@ final class AppModel {
         if handsFree { refreshMenuCamera() } else { keepAwake(false) }
     }
 
+    /// Degrees across the picture of whichever camera is in use.
+    var fieldOfView: Double? {
+        #if os(macOS)
+        if mode == .phoneController { return remote.phone.fieldOfView }
+        #endif
+        return engine.camera.horizontalFieldOfView
+    }
+
     var hasRemoteCamera: Bool {
         #if os(macOS)
         remote.isConnected
@@ -372,7 +385,7 @@ final class AppModel {
     }
 
     /// Only the shape of the picture, for placing words.
-    var geometry: StageScene { StageScene(image: nil, aspect: frame?.aspect ?? 16.0 / 9, fieldOfView: engine.camera.horizontalFieldOfView, look: look, time: 0) }
+    var geometry: StageScene { StageScene(image: nil, aspect: frame?.aspect ?? 16.0 / 9, fieldOfView: fieldOfView, look: look, time: 0) }
 
     @ObservationIgnored private var lastDrawn = 0.0
     /// Times the first drawing of each camera picture.
@@ -592,6 +605,7 @@ final class AppModel {
         let light = delayTest.isLit(at: now - 0.08) ? 0.6 : screen == .delayTest ? 0.1 : 0.5
         demoQueue.async { [demoCamera, engine] in
             let picture = demoCamera.picture(bodies.map { $0.joints() })
+            if let picture { engine.onCameraFrame?(picture, now) }
             engine.ingest(raws, time: now, aspect: demoCamera.aspect, inference: 0, light: light, image: picture.map { CameraImage($0) })
         }
     }
@@ -628,7 +642,7 @@ final class AppModel {
 
     /// Where to stand, and what is wrong with the picture.
     private func lookAtSetup(_ f: TrackingFrame) {
-        let g = smoother.update(SetupGuide(poses: f.players, aspect: f.aspect, light: f.light > 0 ? f.light : nil, players: activePlayers, fieldOfView: engine.camera.horizontalFieldOfView), at: f.time)
+        let g = smoother.update(SetupGuide(poses: f.players, aspect: f.aspect, light: f.light > 0 ? f.light : nil, players: activePlayers, fieldOfView: fieldOfView), at: f.time)
         if g != guide { guide = g }
         // Furniture may hide the feet and a Mac's camera may not see that far down. After a while that is good enough,
         // as long as everybody is there and in the right place.
@@ -681,7 +695,7 @@ final class AppModel {
     }
 
     private func finishOverdrive(_ run: OverdriveRun) {
-        let ids = run.spaces.keys.sorted { run.spaces[$0]!.home.x < run.spaces[$1]!.home.x }, mode = run.settings.mode
+        let ids = run.seats, mode = run.settings.mode
         if mode == .versus { match?.finish(winner: run.winner) }
         cards = ids.enumerated().map { seat, id in RoundSummary.overdrive(run, player: id, name: household.profile(seat).name) }
         gains = []
@@ -788,7 +802,7 @@ final class AppModel {
     /// What the Mac tells the phone.
     var hostNote: HostNote {
         HostNote(phase: phase.rawValue, isActive: running, players: screen == .playing || screen == .setup ? activePlayers : 2, side: cameraPosition.rawValue,
-                 seed: snapshot.seed, level: Int(snapshot.difficulty.rawValue), song: (pausedAt ?? hostTime()) - songStart - displayDelay)
+                 seed: snapshot.seed, level: Int(snapshot.difficulty.rawValue), song: (pausedAt ?? hostTime()) - songStart - displayDelay, lens: lens.rawValue)
     }
 
     /// For the screens attached to this phone.

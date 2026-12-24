@@ -7,14 +7,17 @@ import MotionCore
 import Observation
 import PoseLink
 import SwiftUI
+import VideoLink
 
-/// The iPhone's side of "iPhone camera, game on the Mac": finds the bodies here and sends only their joints.
+/// The iPhone's side of "iPhone camera, game on the Mac": finds the bodies here and sends their joints, and the picture
+/// as well when the Mac asks for it.
 @MainActor @Observable
 final class PhoneController {
     private(set) var state = BodyClient.State.idle
     private(set) var hosts: [BodyClient.Host] = []
     private(set) var host: HostNote?
     @ObservationIgnored private let client: BodyClient
+    @ObservationIgnored private let video: VideoSender
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var note = PhoneNote(number: Int(Date().timeIntervalSince1970))
     @ObservationIgnored private var timer: Timer?
@@ -24,6 +27,8 @@ final class PhoneController {
     init(_ model: AppModel) {
         self.model = model
         client = BodyClient(identity: .load(name: UIDevice.current.name), trusted: TrustStore.load())
+        video = VideoSender { [client] in client.sendVideo($0) }
+        client.onVideoReply = { [video] in video.hear($0) }
         client.onTrust = { TrustStore.save($0) }
         client.onHosts = { [weak self] in self?.hosts = $0 }
         client.onState = { [weak self] in self?.changed($0) }
@@ -39,15 +44,19 @@ final class PhoneController {
         if let text = UserDefaults.standard.string(forKey: "pair"), let code = URL(string: text).flatMap(PairingCode.init) { client.connect(with: code) }
         #endif
     }
-    func stop() { timer?.invalidate(); timer = nil; client.stop(); model?.relay.set(nil); model?.remoteDemo = nil; host = nil }
+    func stop() { timer?.invalidate(); timer = nil; client.stop(); stopVideo(); model?.relay.set(nil); model?.remoteDemo = nil; host = nil }
     func connect(_ h: BodyClient.Host) { client.connect(to: h) }
     func connect(_ c: PairingCode) { client.connect(with: c) }
     func disconnect() { client.disconnect() }
+    private func stopVideo() { video.isOn = false; model?.engine.onCameraFrame = nil }
     func press(_ c: PhoneNote.Command) { note.number += 1; note.command = c; beat() }
+
+    func press(_ l: Lens) { note.lens = l.rawValue; press(.lens) }
 
     private func beat() {
         guard isConnected, let model else { return }
         note.camera = model.cameraSummary
+        note.lenses = CameraSource.lenses().map(\.rawValue); note.fieldOfView = model.engine.camera.horizontalFieldOfView
         client.send(LinkMessage.note(note))
     }
 
@@ -63,17 +72,22 @@ final class PhoneController {
                 client.send(Data([LinkMessage.body]) + BodyPacket(sentAt: hostTime(), aspect: f.aspect, samples: [last.sample, s].compactMap { $0 }).encoded())
                 last.sample = s
             }
+            // Before the bodies are looked for, so compressing and detecting happen side by side. The Mac pairs the two again.
+            model.engine.onCameraFrame = { [video] in video.add($0, time: $1) }
             model.startCamera()
         } else if case .lost = s {
-            // Keep the camera on: it usually comes back within seconds.
-        } else { model.relay.set(nil); model.stopCamera(); host = nil }
+            // Keep the camera on: it usually comes back within seconds. Then the Mac asks for the picture again.
+            video.isOn = false
+        } else { stopVideo(); model.relay.set(nil); model.stopCamera(); host = nil }
     }
     private final class Last: @unchecked Sendable { var sample: BodySample? }
 
     private func heard(_ n: HostNote) {
         guard let model, isConnected else { return }
+        video.isOn = n.wantsVideo == true
         if host?.players != n.players { model.playerCount = n.players; model.engine.setMaxPlayers(n.players) }
-        if let side = CameraSource.Position(rawValue: n.side), side != model.cameraPosition { model.cameraPosition = side; model.startCamera() }
+        if let l = n.lens.flatMap(Lens.init) { if l != model.lens { model.lens = l; model.startCamera() } }
+        else if let side = CameraSource.Position(rawValue: n.side), side != model.cameraPosition { model.cameraPosition = side; model.startCamera() }
         if AppModel.isDemo {
             let phase = Snapshot.Phase(rawValue: n.phase)
             if phase == .playing, model.remoteDemo?.seed != n.seed {
@@ -118,9 +132,9 @@ struct ControllerView: View {
                 }
                 Spacer()
                 let phase = Snapshot.Phase(rawValue: c.host?.phase ?? 0)
-                Picker("Camera", selection: Binding(get: { model.cameraPosition }, set: { c.press($0 == .front ? .front : .back) })) {
-                    Text("Front").tag(CameraSource.Position.front); Text("Back").tag(CameraSource.Position.back)
-                }.pickerStyle(.segmented).frame(width: 150)
+                Picker("Lens", selection: Binding(get: { model.lens }, set: { c.press($0) })) {
+                    ForEach(CameraSource.lenses().isEmpty ? Lens.allCases : CameraSource.lenses(), id: \.self) { Text($0.name).tag($0) }
+                }.pickerStyle(.menu)
                 if phase == .playing { Button("Pause") { c.press(.pause) } } else {
                     Button(phase == .paused ? "Resume" : "Play") { c.press(.play) }.disabled(phase == .calibrating)
                 }

@@ -127,9 +127,7 @@ struct DiagnosticsView: View {
                     ForEach(AppModel.DetectorChoice.allCases) { Text($0.rawValue).tag($0) }
                 }
                 #if os(iOS)
-                Picker("Camera", selection: Binding(get: { model.cameraPosition }, set: { model.switchCamera($0) })) {
-                    Text("Front").tag(CameraSource.Position.front); Text("Back").tag(CameraSource.Position.back)
-                }
+                Picker("Lens", selection: Binding(get: { model.lens }, set: { model.switchLens($0) })) { ForEach(CameraSource.lenses(), id: \.self) { Text($0.name).tag($0) } }
                 #endif
             } footer: { Text(model.cameraSummary).fixedSize(horizontal: false, vertical: true) }
 
@@ -303,6 +301,11 @@ struct LatencySection: View {
                         let q = model.remote.quality
                         HStack { Text("Lost packets"); Spacer(); Text(String(format: "%.1f%%", q.lost * 100)) }
                         HStack { Text("Clock match"); Spacer(); Text(q.clockError.map { String(format: "within %.1f ms", $0) } ?? "–") }
+                        let v = model.remote.video
+                        if v.height > 0 {
+                            HStack { Text("Picture"); Spacer(); Text(String(format: "%d×%d, %.0f fps, %.1f Mbit/s", v.width, v.height, v.framesPerSecond, v.megabits)) }
+                            HStack { Text("Pictures lost, repaired"); Spacer(); Text("\(v.lost), \(v.repaired)") }
+                        }
                     }
                     #endif
                 }.font(.callout.monospacedDigit())

@@ -37,6 +37,20 @@ private func until(_ seconds: Double = 5, _ test: @Sendable () -> Bool) async ->
         #expect(m.open(Data([3])) == nil && m.open(Data()) == nil)
     }
 
+    @Test func videoPiecesMayOvertakeEachOtherButNotRepeat() throws {
+        let (p, m) = try channels()
+        var up = p.video, down = m.video, sealed = (0..<5000).map { n in up.seal(Data("\(n)".utf8))! }
+        #expect(down.open(sealed[1]) == Data("1".utf8) && down.open(sealed[0]) == Data("0".utf8))
+        #expect(down.open(sealed[0]) == nil && down.open(sealed[1]) == nil)
+        sealed[2][12] ^= 1
+        #expect(down.open(sealed[2]) == nil)
+        #expect(down.open(sealed[4999]) != nil && down.open(sealed[3]) == nil && down.open(sealed[4000]) != nil && down.open(sealed[4000]) == nil)
+        // Its key and its packets are its own: neither channel takes the other's.
+        var body = p, other = m
+        #expect(down.open(body.seal(Data([1]))!) == nil && other.open(up.seal(Data([1]))!) == nil)
+        #expect(down.open(Data()) == nil && down.open(Data([4])) == nil)
+    }
+
     @Test func aStrangerInTheMiddleShowsDifferentCodes() throws {
         let eve = LinkIdentity(name: "Eve"), a = randomBytes(16), b = randomBytes(16)
         let p = try #require(SecureChannel(mine: phone, theirs: eve.publicKey, clientSalt: a, hostSalt: b, isHost: false))
@@ -93,7 +107,7 @@ private func until(_ seconds: Double = 5, _ test: @Sendable () -> Bool) async ->
         #expect(await until { if case .asking = hostState.value, case .confirming = state.value { true } else { false } })
         guard case let .asking(r) = hostState.value, case let .confirming(_, shown) = state.value else { return }
         #expect(r.code == shown)
-        #expect(!client.send(Data("x".utf8)) && got.value == 0)
+        #expect(!client.send(Data("x".utf8)) && !client.sendVideo([Data("x".utf8)]) && got.value == 0)
         host.answer(r, allow: true)
         #expect(await until { state.value == .connected("Mac") })
     }

@@ -4,8 +4,10 @@ import MotionCore
 import Observation
 import PoseLink
 import SwiftUI
+import VideoLink
 
-/// The Mac's side of "iPhone camera, game on the Mac": takes in joint positions and feeds the tracking engine.
+/// The Mac's side of "iPhone camera, game on the Mac": takes in joint positions, and pictures if wanted, and feeds the
+/// tracking engine.
 @MainActor @Observable
 final class RemoteCamera {
     private(set) var state = BodyHost.State.off
@@ -19,16 +21,27 @@ final class RemoteCamera {
     var isConnected: Bool { if case .connected = state { true } else { false } }
     private(set) var canBeFound = true
     var quality: LinkQuality { host.quality() }
+    /// The live picture behind the game. Without it only joint positions come over.
+    var wantsVideo = UserDefaults.standard.object(forKey: "cameraVideo") == nil || UserDefaults.standard.bool(forKey: "cameraVideo") { didSet { UserDefaults.standard.set(wantsVideo, forKey: "cameraVideo") } }
+    /// For the diagnostics screen, a few times a second.
+    private(set) var video = VideoStats()
+    @ObservationIgnored private let receiver: VideoReceiver
 
     init(_ model: AppModel) {
         self.model = model
         host = BodyHost(identity: .load(name: Host.current().localizedName ?? "Mac"), trusted: TrustStore.load())
+        // Bodies without video pass straight through. With video they wait for their own picture, but never for long.
+        receiver = VideoReceiver(reply: { [weak host] in host?.sendVideoReply($0) }, output: { [engine = model.engine] p in
+            let s = p.sample
+            engine.ingest(s.bodies, time: s.time + p.offset, aspect: p.aspect, inference: s.inference, cameraDelay: s.cameraDelay, light: s.light, image: p.picture.map { CameraImage($0.buffer) })
+        })
         #if DEBUG
         host.acceptsEveryone = UserDefaults.standard.bool(forKey: "autoApprove")
         #endif
         host.onTrust = { TrustStore.save($0) }
         host.onState = { [weak self] s in self?.changed(s) }
-        let intake = Intake(engine: model.engine) { [weak self] delay, at in
+        host.onVideo = { [receiver] piece, now, offset in receiver.take(piece: piece, offset: offset, at: now) }
+        let intake = Intake(receiver: receiver) { [weak self] delay, at in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.model?.latency.add(.network, delay, at: at) } }
         }
         host.onMessage = { [weak self] data, now, offset in
@@ -40,18 +53,18 @@ final class RemoteCamera {
 
     /// Turns packets into frames, on the link's own queue.
     private final class Intake: @unchecked Sendable {
-        let engine: TrackingEngine, report: @Sendable (Double, Double) -> Void
+        let receiver: VideoReceiver, report: @Sendable (Double, Double) -> Void
         var newest = -Double.infinity, offset: Double?
-        init(engine: TrackingEngine, report: @escaping @Sendable (Double, Double) -> Void) { self.engine = engine; self.report = report }
+        init(receiver: VideoReceiver, report: @escaping @Sendable (Double, Double) -> Void) { self.receiver = receiver; self.report = report }
 
         func take(_ data: Data, _ now: Double, _ measured: Double) {
             guard let p = BodyPacket(data) else { return }
             // Follow the clock measurement gently. A jump would look like a jerk to the tracker.
-            if let o = offset, abs(measured - o) < 0.05 { offset = o + min(max(measured - o, -0.0002), 0.0002) } else { offset = measured; newest = -.infinity }
+            if let o = offset, abs(measured - o) < 0.05 { offset = o + min(max(measured - o, -0.0002), 0.0002) } else { offset = measured; newest = -.infinity; receiver.reset() }
             report(now - (p.sentAt + measured), now)
             for s in p.samples where s.time > newest {
                 newest = s.time
-                engine.ingest(s.bodies, time: s.time + offset!, aspect: p.aspect, inference: s.inference, cameraDelay: s.cameraDelay, light: s.light)
+                receiver.take(s, aspect: p.aspect, offset: offset!, at: now)
             }
         }
     }
@@ -74,7 +87,13 @@ final class RemoteCamera {
             if UserDefaults.standard.bool(forKey: "printPair"), let code { print("PAIR \(code.url.absoluteString)"); fflush(stdout) }
             #endif
         }
-        if isConnected, let model { host.send(LinkMessage.note(model.hostNote)) }
+        guard isConnected, let model else { return }
+        var note = model.hostNote
+        note.wantsVideo = wantsVideo && note.isActive
+        host.send(LinkMessage.note(note))
+        guard wantsVideo else { return }
+        receiver.setRoundTrip(quality.roundTripNow.map { $0 / 1000 })
+        video = receiver.stats()
     }
 
     private func changed(_ s: BodyHost.State) {
@@ -99,6 +118,7 @@ final class RemoteCamera {
         case .leave: model.goHome()
         case .front: model.cameraPosition = .front
         case .back: model.cameraPosition = .back
+        case .lens: if let l = n.lens.flatMap(Lens.init) { model.lens = l }
         case nil: break
         }
     }

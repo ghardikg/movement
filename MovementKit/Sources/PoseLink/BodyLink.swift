@@ -18,13 +18,15 @@ public enum BodyLink {
     }
 
     // First byte inside an encrypted packet.
-    static let ping: UInt8 = 0, pong: UInt8 = 1, message: UInt8 = 2
+    static let ping: UInt8 = 0, pong: UInt8 = 1, message: UInt8 = 2, videoReply: UInt8 = 3
     static let timeout = 2.5
 }
 
 public struct LinkQuality: Sendable {
     /// Milliseconds.
     public var roundTrip: Double?
+    /// The middle one of the last second. `roundTrip` is the best of the last twelve.
+    public var roundTripNow: Double?
     /// The clock comparison can be off by up to this much, in milliseconds.
     public var clockError: Double? { roundTrip.map { $0 / 2 } }
     /// Packets that never arrived over the last seconds, 0...1.
@@ -41,10 +43,10 @@ public final class BodyHost: @unchecked Sendable {
     private final class Peer {
         let connection: NWConnection
         var key: Data, salt: Data, mySalt = randomBytes(16)
-        var channel: SecureChannel
+        var channel: SecureChannel, video: VideoChannel
         var name: String, verdict = Verdict.waiting, heard: Double
         init(_ c: NWConnection, _ hello: Hello, _ channel: SecureChannel, mySalt: Data, now: Double) {
-            connection = c; key = hello.publicKey; salt = hello.salt; self.channel = channel; name = hello.name; heard = now; self.mySalt = mySalt
+            connection = c; key = hello.publicKey; salt = hello.salt; self.channel = channel; video = channel.video; name = hello.name; heard = now; self.mySalt = mySalt
         }
     }
 
@@ -65,6 +67,8 @@ public final class BodyHost: @unchecked Sendable {
     public var canBeFound: Bool { queue.sync { isAdvertised } }
     /// Message, arrival time, and what to add to the phone's clock to get ours. Called on the link queue.
     public var onMessage: (@Sendable (Data, Double, Double) -> Void)?
+    /// A video piece, arrival time, and the same clock difference. Also on the link queue.
+    public var onVideo: (@Sendable (Data, Double, Double) -> Void)?
     public var onTrust: (@Sendable (Set<Data>) -> Void)?
     /// For tests and automation only.
     public var acceptsEveryone = false
@@ -141,10 +145,17 @@ public final class BodyHost: @unchecked Sendable {
         queue.async { [self] in if let p = active { transmit(p, Data([BodyLink.message]) + message) } }
     }
 
+    /// Tells the phone how its video arrives. An older phone ignores it.
+    public func sendVideoReply(_ message: Data) {
+        queue.async { [self] in if let p = active { transmit(p, Data([BodyLink.videoReply]) + message) } }
+    }
+
     public func quality() -> LinkQuality {
         queue.sync {
             var q = LinkQuality()
             q.roundTrip = pings.map(\.rtt).min().map { $0 * 1000 }
+            let latest = pings.suffix(5).map(\.rtt).sorted()
+            q.roundTripNow = latest.isEmpty ? nil : latest[latest.count / 2] * 1000
             let now = linkClock(), recent = arrivals.filter { now - $0.at < 3 }
             if let a = recent.first, let b = recent.last, b.number > a.number { q.lost = max(0, 1 - Double(recent.count - 1) / Double(b.number - a.number)) }
             return q
@@ -170,11 +181,18 @@ public final class BodyHost: @unchecked Sendable {
                 switch kind {
                 case .hello: if let h = Hello(data) { self.greet(c, h) }
                 case .sealed: if let p = self.peers[ObjectIdentifier(c)], let body = p.channel.open(data) { self.handle(p, body) }
+                case .video: self.watch(c, data)
                 case .welcome: break
                 }
             }
             self.receive(c)
         }
+    }
+
+    private func watch(_ c: NWConnection, _ data: Data) {
+        guard let p = peers[ObjectIdentifier(c)], p.verdict == .accepted, let piece = p.video.open(data) else { return }
+        p.heard = linkClock()
+        if let offset = pings.min(by: { $0.rtt < $1.rtt })?.offset { onVideo?(piece, p.heard, offset) }
     }
 
     private func greet(_ c: NWConnection, _ h: Hello) {
@@ -280,6 +298,7 @@ public final class BodyClient: @unchecked Sendable {
     private var connection: NWConnection?
     private var salt = Data()
     private var channel: SecureChannel?
+    private let lane = VideoLane()
     private var hostKey: Data?
     private var isAccepted = false
     private var heard = 0.0, tried = 0.0
@@ -293,6 +312,8 @@ public final class BodyClient: @unchecked Sendable {
     public var onState: (@MainActor @Sendable (State) -> Void)?
     public var onHosts: (@MainActor @Sendable ([Host]) -> Void)?
     public var onMessage: (@Sendable (Data) -> Void)?
+    /// What the Mac says about the video.
+    public var onVideoReply: (@Sendable (Data) -> Void)?
     public var onTrust: (@Sendable (Set<Data>) -> Void)?
 
     public init(identity: LinkIdentity, trusted: Set<Data> = []) { me = identity; known = trusted }
@@ -348,6 +369,11 @@ public final class BodyClient: @unchecked Sendable {
         }
     }
 
+    /// The pieces of one video frame, at most about 1200 bytes each. They leave over a few milliseconds and never hold up
+    /// `send`. False when the network is behind and the frame, with any before it still waiting, was dropped.
+    @discardableResult
+    public func sendVideo(_ pieces: [Data]) -> Bool { lane.send(pieces) }
+
     private func update(_ found: Set<NWBrowser.Result>) {
         endpoints = found.compactMap { r in
             guard case let .service(name, _, _, _) = r.endpoint else { return nil }
@@ -395,6 +421,7 @@ public final class BodyClient: @unchecked Sendable {
     }
 
     private func drop() {
+        lane.close()
         connection?.cancel(); connection = nil
         channel = nil; hostKey = nil; isAccepted = false; inFlight = 0; heard = 0
     }
@@ -421,12 +448,12 @@ public final class BodyClient: @unchecked Sendable {
     private func receive(_ c: NWConnection) {
         c.receiveMessage { [weak self] data, _, _, error in
             guard let self, self.connection === c else { return }
-            if error != nil { c.cancel(); self.connection = nil; self.isAccepted = false; return }
+            if error != nil { c.cancel(); self.connection = nil; self.isAccepted = false; self.lane.close(); return }
             if let data, let kind = data.first.flatMap(Wire.init) {
                 switch kind {
                 case .welcome: if let w = Welcome(data) { self.greeted(w) }
                 case .sealed: if let body = self.channel?.open(data) { self.handle(body) }
-                case .hello: break
+                case .hello, .video: break
                 }
             }
             self.receive(c)
@@ -463,11 +490,74 @@ public final class BodyClient: @unchecked Sendable {
         heard = linkClock()
         if !isAccepted {
             isAccepted = true
+            if let c = connection, let v = channel?.video { lane.open(c, v) }
             if known.insert(key).inserted { onTrust?(known) }
             state = .connected(targetName)
         }
         if kind == BodyLink.ping, let t = PoseLink.seconds(body, at: 1) {
             if let d = channel?.seal(Data([BodyLink.pong]) + PoseLink.bytes(t) + PoseLink.bytes(linkClock())) { connection?.send(content: d, completion: .idempotent) }
-        } else if kind == BodyLink.message { onMessage?(Data(body.dropFirst())) }
+        } else if kind == BodyLink.message { onMessage?(Data(body.dropFirst())) } else if kind == BodyLink.videoReply { onVideoReply?(Data(body.dropFirst())) }
+    }
+}
+
+/// Lets video out in small bursts on a queue of its own, so a body packet never has more than two bursts in front of it.
+private final class VideoLane: @unchecked Sendable {
+    /// About 150 Mbit/s while sending: fast enough that a normal frame takes 1 or 2 ms, slow enough not to flood a router.
+    private static let burst = 16, gap = DispatchTimeInterval.milliseconds(1)
+
+    private let queue = DispatchQueue(label: "movement.client.video", qos: .userInteractive)
+    private var connection: NWConnection?
+    private var channel: VideoChannel?
+    private var waiting: [ArraySlice<Data>] = []
+    private var onWire = 0, isPacing = false
+    /// Strict, because the system may otherwise save power by calling several milliseconds late.
+    private let timer: DispatchSourceTimer
+
+    init() {
+        timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+        timer.setEventHandler { [weak self] in self?.next() }
+        timer.activate()
+    }
+    deinit { timer.cancel() }
+
+    func open(_ c: NWConnection, _ v: VideoChannel) { queue.async { [self] in connection = c; channel = v; waiting = []; onWire = 0 } }
+    func close() { queue.async { [self] in connection = nil; channel = nil; waiting = [] } }
+
+    func send(_ pieces: [Data]) -> Bool {
+        queue.sync {
+            guard connection != nil else { return false }
+            // Two older frames still here means the network cannot keep up. Old pictures are worth nothing.
+            guard waiting.count < 2 else { waiting = []; return false }
+            waiting.append(pieces[...])
+            if !isPacing { next() }
+            return true
+        }
+    }
+
+    private func next() {
+        isPacing = false
+        // When two bursts have not even left this device, their completion calls again.
+        guard let c = connection, onWire < 2, !waiting.isEmpty else { return }
+        var out: [Data] = []
+        while out.count < Self.burst, let piece = waiting.first?.first {
+            waiting[0].removeFirst()
+            if waiting[0].isEmpty { waiting.removeFirst() }
+            if let d = channel?.seal(piece) { out.append(d) }
+        }
+        guard !out.isEmpty else { return }
+        onWire += 1
+        c.batch {
+            for (i, d) in out.enumerated() {
+                c.send(content: d, completion: i < out.count - 1 ? .idempotent : .contentProcessed { [weak self] _ in
+                    self?.queue.async { [weak self] in
+                        guard let self, self.connection === c else { return }
+                        self.onWire -= 1
+                        if !self.isPacing { self.next() }
+                    }
+                })
+            }
+        }
+        isPacing = true
+        timer.schedule(deadline: .now() + Self.gap, leeway: .nanoseconds(0))
     }
 }

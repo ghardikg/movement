@@ -141,9 +141,8 @@ private struct PhonePairing: View {
         switch r.state {
         case let .connected(name):
             row("iPhone") { Label(name, systemImage: "checkmark.circle.fill").foregroundStyle(Palette.left) }
-            row("Its camera") {
-                Picker("Its camera", selection: $model.cameraPosition) { Text("Front").tag(CameraSource.Position.front); Text("Back").tag(CameraSource.Position.back) }.pickerStyle(.segmented)
-            }
+            row("Its lens") { Picker("Its lens", selection: $model.lens) { ForEach(r.phone.lenses?.compactMap(Lens.init) ?? Lens.allCases, id: \.self) { Text($0.name).tag($0) } } }
+            row("Live picture") { Toggle("Live picture", isOn: Binding(get: { r.wantsVideo }, set: { r.wantsVideo = $0 })).toggleStyle(.switch) }
             if !r.phone.camera.isEmpty { note(r.phone.camera) }
         case let .asking(q):
             VStack(alignment: .leading, spacing: 8) {

@@ -145,6 +145,9 @@ public final class OverdriveRun {
         (.closingWalls, "Pull your arms in"), (.armsUp, "Hands up high"), (.bodyShape, "Fit the shape"),
     ]
 
+    /// Players from the left of the TV to the right.
+    public var seats: [Int] { spaces.keys.sorted { spaces[$0]!.home.x < spaces[$1]!.home.x } }
+
     public init(settings: OverdriveSettings, seed: UInt64, spaces: [Int: PlayerSpace], now: Double, countdown: Double = 3) {
         self.settings = settings; self.seed = seed; self.spaces = spaces
         course = Course(seed: seed, limits: settings.limits, isTight: settings.mode == .precision)
