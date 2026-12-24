@@ -1,0 +1,27 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "MovementKit",
+    platforms: [.iOS(.v17), .tvOS(.v17), .macOS(.v14)],
+    products: [
+        .library(name: "MovementKit", targets: ["MotionCore", "MotionCapture", "GameCore", "GameRender", "PoseLink"]),
+    ],
+    targets: [
+        // Pure tracking math: no camera, no UI, fully testable.
+        .target(name: "MotionCore"),
+        // Camera and Apple Vision body detection.
+        .target(name: "MotionCapture", dependencies: ["MotionCore"]),
+        // Game rules, charts and scoring.
+        .target(name: "GameCore", dependencies: ["MotionCore"]),
+        // Draws a game snapshot. Knows nothing about cameras or networking.
+        .target(name: "GameRender", dependencies: ["GameCore", "MotionCore"]),
+        // Sends small packets from the phone to a TV app on the same network.
+        .target(name: "PoseLink"),
+        // Mac tool that measures the real detector + tracker against known joint positions.
+        .executableTarget(name: "trackbench", dependencies: ["GameCore", "MotionCore", "MotionCapture"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "MotionCoreTests", dependencies: ["MotionCore"]),
+        .testTarget(name: "GameCoreTests", dependencies: ["GameCore", "MotionCore"]),
+        .testTarget(name: "PoseLinkTests", dependencies: ["PoseLink"]),
+    ]
+)
