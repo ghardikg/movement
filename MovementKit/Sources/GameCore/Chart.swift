@@ -2,7 +2,7 @@ import Foundation
 import MotionCore
 import simd
 
-public enum Difficulty: UInt8, CaseIterable, Sendable {
+public enum Difficulty: UInt8, CaseIterable, Sendable, Codable {
     case easy, normal, hard
     public var name: String { ["Easy", "Normal", "Hard"][Int(rawValue)] }
 }

@@ -11,6 +11,8 @@ public struct SyntheticBody: Sendable {
     public var jump = 0.0
     public var squat = 0.0
     public var shift = 0.0
+    /// Elbows held down by the ribs instead of out to the sides, one value from 0 to 1.
+    public var tuck = 0.0
     /// Arm length compared with a typical person.
     public var arm = 1.0
 
@@ -46,6 +48,11 @@ public struct SyntheticBody: Sendable {
             let out2 = sqrt(max(upper * upper - along * along, 0))
             var normal = Vec(-d.y, d.x)
             if normal.x * s < 0 { normal = -normal }
+            if tuck > 0 {
+                let down = normal.y > 0 ? -normal : normal
+                let mixed = normal * (1 - tuck) + down * tuck
+                normal = simd_length(mixed) > 0.1 ? simd_normalize(mixed) : down
+            }
             let elbow = shoulder + d * along + normal * out2
             let fist = shoulder + d * reach
             let wrist = elbow + (fist - elbow) / 1.25

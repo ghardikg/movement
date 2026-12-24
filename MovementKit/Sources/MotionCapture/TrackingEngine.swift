@@ -2,8 +2,17 @@ import CoreVideo
 import Foundation
 import MotionCore
 
+/// A camera picture. Nobody writes to it after capture, so it can cross threads.
+public struct CameraImage: @unchecked Sendable {
+    public let buffer: CVPixelBuffer
+    public init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
+    public var aspect: Double { Double(CVPixelBufferGetWidth(buffer)) / Double(max(1, CVPixelBufferGetHeight(buffer))) }
+}
+
 /// One processed camera frame.
 public struct TrackingFrame: Sendable {
+    /// The very picture these bodies were found in, so graphics drawn from both always line up. Not mirrored.
+    public var image: CameraImage?
     public var time: Double
     public var raw: [RawPose]
     public var players: [PlayerPose]
@@ -49,7 +58,8 @@ public final class TrackingEngine: @unchecked Sendable {
     public func setDetecting(_ on: Bool) { locked { $0.isDetecting = on } }
     public func reset() { locked { $0.tracker.reset(); $0.metrics = TrackingMetrics() } }
 
-    private func process(_ buffer: CVPixelBuffer, time: Double, delay: Double) {
+    /// Also the way in for pictures that come from somewhere else than this device's camera.
+    public func process(_ buffer: CVPixelBuffer, time: Double, delay: Double) {
         onCameraFrame?(buffer, time)
         guard locked({ $0.isDetecting }) else { return }
         // When the phone is about to throttle, halve the work ourselves and stay even.
@@ -58,16 +68,16 @@ public final class TrackingEngine: @unchecked Sendable {
         let start = hostTime()
         guard let raw = try? detector.detect(buffer) else { return }
         let aspect = Double(CVPixelBufferGetWidth(buffer)) / Double(CVPixelBufferGetHeight(buffer))
-        ingest(raw, time: time, aspect: aspect, inference: hostTime() - start, cameraDelay: delay, light: Self.brightness(buffer))
+        ingest(raw, time: time, aspect: aspect, inference: hostTime() - start, cameraDelay: delay, light: Self.brightness(buffer), image: CameraImage(buffer))
     }
 
     /// Everything after detection. Also the way in for recorded or scripted bodies.
-    public func ingest(_ raw: [RawPose], time: Double, aspect: Double, inference: Double, cameraDelay: Double = 0, light: Double = 0) {
+    public func ingest(_ raw: [RawPose], time: Double, aspect: Double, inference: Double, cameraDelay: Double = 0, light: Double = 0, image: CameraImage? = nil) {
         let arrived = hostTime()
         let frame = locked { e in
             let players = e.tracker.update(raw, time: time)
             e.metrics.add(raw: raw, players: players, time: time, inference: inference, latency: hostTime() - time)
-            return TrackingFrame(time: time, raw: raw, players: players, aspect: aspect, report: e.metrics.report(), cameraDelay: cameraDelay, inference: inference, light: light, ingestedAt: arrived)
+            return TrackingFrame(image: image, time: time, raw: raw, players: players, aspect: aspect, report: e.metrics.report(), cameraDelay: cameraDelay, inference: inference, light: light, ingestedAt: arrived)
         }
         onFrame?(frame)
     }
