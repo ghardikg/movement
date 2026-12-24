@@ -157,6 +157,14 @@ public struct Household: Codable, Sendable, Equatable {
         if let other = seats.firstIndex(of: id), other != seat { seats[other] = seats[seat] }
         seats[seat] = id
     }
+    public mutating func rename(_ id: UUID, _ name: String) {
+        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(16))
+        if !clean.isEmpty, let i = profiles.firstIndex(where: { $0.id == id }) { profiles[i].name = clean }
+    }
+    /// A new person takes the seat.
+    public mutating func addPlayer(seat: Int) {
+        let p = Profile(name: "Player \(profiles.count + 1)", color: profiles.count); profiles.append(p); seats[seat] = p.id
+    }
     public mutating func add(_ r: RoundResult, seat: Int) -> Profile.Gain {
         let id = profile(seat).id
         guard let i = profiles.firstIndex(where: { $0.id == id }) else { return .init() }

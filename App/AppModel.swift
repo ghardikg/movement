@@ -1,4 +1,6 @@
+import Arena
 import GameCore
+import GameRender
 import MediaPipeBackend
 import MotionCapture
 import MotionCore
@@ -10,7 +12,7 @@ import SwiftUI
 /// Connects the independent parts: tracking in, game rules in the middle, snapshots out to the screens.
 @MainActor @Observable
 final class AppModel {
-    enum Screen { case home, playing, diagnostics, benchmark, delayTest, controller }
+    enum Screen { case home, playing, setup, progress, settings, diagnostics, benchmark, delayTest, controller }
     enum DetectorChoice: String, CaseIterable, Identifiable {
         case vision = "Apple Vision", mediaPipeLite = "MediaPipe Lite", mediaPipeFull = "MediaPipe Full"
         var id: String { rawValue }
@@ -58,6 +60,42 @@ final class AppModel {
             : HitRules.standard.with(name: "Your settings") { $0.radius = 0.42 * hitScale; $0.early += timingSlack; $0.late += timingSlack }
     }
 
+    // The game, how it is played and how it looks
+    var game = GameKind(rawValue: UserDefaults.standard.string(forKey: "game") ?? "") ?? .overdrive { didSet { save(game.rawValue, "game") } }
+    var overdrive: OverdriveSettings = AppModel.read("overdrive") ?? OverdriveSettings() { didSet { write(overdrive, "overdrive") } }
+    var look: StageLook = AppModel.read("look") ?? StageLook() { didSet { write(look, "look"); lumenPainter.look = look } }
+    var quality = StageQuality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .automatic { didSet { save(quality.rawValue, "quality") } }
+    /// The iPhone lens to use. Remembered, and replaced only while it is missing.
+    var lens = Lens(rawValue: UserDefaults.standard.string(forKey: "lens") ?? "") ?? .preferred { didSet { save(lens.rawValue, "lens") } }
+    /// Menus can be used with a raised hand. Keeps the camera on in the menus, so it is off until asked for.
+    var handsFree = UserDefaults.standard.bool(forKey: "handsFree") { didSet { save(handsFree, "handsFree"); refreshMenuCamera() } }
+    var dwellTime = UserDefaults.standard.object(forKey: "dwell") == nil ? 1.1 : UserDefaults.standard.double(forKey: "dwell") { didSet { save(dwellTime, "dwell"); hands.dwell.duration = dwellTime } }
+    private static func read<T: Decodable>(_ key: String) -> T? { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
+    private func write<T: Encodable>(_ v: T, _ key: String) { if let d = try? JSONEncoder().encode(v) { save(d, key) } }
+
+    /// How many people the chosen game and mode are for.
+    var activePlayers: Int { game == .overdrive ? overdrive.mode.players : playerCount }
+
+    @ObservationIgnored var run: OverdriveRun?
+    @ObservationIgnored var log: OverdriveLog?
+    @ObservationIgnored lazy var lumenPainter = LumenPainter(look: look)
+    @ObservationIgnored private var smoother = SetupGuideSmoother()
+    @ObservationIgnored private var guideSince = 0.0
+    var guide: SetupGuide?
+    /// The player chose to go ahead although the camera setup is not ideal.
+    var skipsGuide = false
+    let hands = HandControl()
+    var household = Household.load(AppModel.playersFile) { didSet { if household != oldValue { try? household.save(AppModel.playersFile) } } }
+    static var playersFile: URL {
+        // Test copies of the app keep their own players.
+        let name = Bundle.main.bundleIdentifier?.hasSuffix("test") == true || isDemo ? "players-demo.json" : "players.json"
+        return URL.applicationSupportDirectory.appending(path: "Movement/\(name)")
+    }
+    var match: Match?
+    var cards: [RoundSummary] = []
+    var gains: [Profile.Gain] = []
+    @ObservationIgnored private var lastEvent = -1
+
     #if os(macOS)
     let display = GameDisplay()
     @ObservationIgnored private(set) lazy var remote = RemoteCamera(self)
@@ -79,7 +117,7 @@ final class AppModel {
     private(set) var panelStates: [Int: BodyState] = [:]
     private(set) var calibration: [Int: Double] = [:]
     @ObservationIgnored private(set) var snapshot = Snapshot()
-    private(set) var phase = Snapshot.Phase.waiting
+    var phase = Snapshot.Phase.waiting
     private(set) var directTVs = 0
     var hasScreenAttached = false
     /// The game has a screen of its own, so this one can show the camera and the controls.
@@ -95,17 +133,17 @@ final class AppModel {
 
     let engine = TrackingEngine()
     @ObservationIgnored private let link = LinkSender()
-    @ObservationIgnored private let sound = Sound()
-    @ObservationIgnored private var movers: [Int: MoveDetector] = [:]
-    @ObservationIgnored private var game: LumenRun?
+    @ObservationIgnored let sound = Sound()
+    @ObservationIgnored private(set) var movers: [Int: MoveDetector] = [:]
+    @ObservationIgnored private(set) var song: LumenRun?
     @ObservationIgnored private var session: PlaySession?
     @ObservationIgnored private var reachBy: Double?
     @ObservationIgnored private var reached = Set<Int>()
     /// Fixed for the length of a song, so orbs never move once they are in the air.
     @ObservationIgnored private var songReach: [Int: Reach] = [:]
     let playtests = Playtests()
-    @ObservationIgnored private var songStart = 0.0
-    @ObservationIgnored private var pausedAt: Double?
+    @ObservationIgnored private(set) var songStart = 0.0
+    @ObservationIgnored private(set) var pausedAt: Double?
     @ObservationIgnored private var resultsAt = 0.0
     @ObservationIgnored private var handsUpSince: Double?
     @ObservationIgnored private(set) var running = false
@@ -205,6 +243,9 @@ final class AppModel {
     private func openRequestedScreen() {
         switch UserDefaults.standard.string(forKey: "screen") {
         case "play": play()
+        case "setup": openSetup()
+        case "progress": screen = .progress
+        case "settings": screen = .settings
         case "diagnostics": openDiagnostics()
         case "benchmark":
             openBenchmark()
@@ -251,10 +292,37 @@ final class AppModel {
 
     func play() {
         enter(.playing)
-        engine.setMaxPlayers(playerCount)
+        engine.setMaxPlayers(activePlayers)
+        match = game == .overdrive && overdrive.mode == .versus ? Match() : nil
         calibrate()
         startCamera()
     }
+
+    /// Only the camera and advice on where to stand.
+    func openSetup() {
+        enter(.setup)
+        engine.setMaxPlayers(activePlayers)
+        calibrate()
+        startCamera()
+    }
+
+    func playAgain() {
+        guard phase == .results else { return }
+        if match?.champion != nil { match = Match() }
+        startGame()
+    }
+
+    /// Hands in the menus need the camera, everything else there does not.
+    private func refreshMenuCamera() {
+        guard [.home, .progress, .settings].contains(screen) else { return }
+        if handsFree { engine.setMaxPlayers(2); if !running { startCamera() } } else if running { stopCamera(); keepAwake(false) }
+        hands.reset()
+        #if os(macOS)
+        if handsFree { display.show(self) } else { display.hide() }
+        #endif
+    }
+
+    func show(_ s: Screen) { screen = s; hands.reset() }
 
     func openDiagnostics() {
         enter(.diagnostics)
@@ -271,20 +339,47 @@ final class AppModel {
         display.hide()
         #endif
         screen = .home
-        stopCamera()
+        if !handsFree || mode == .phoneController && !hasRemoteCamera { stopCamera() }
         sound.stop()
-        game = nil; session = nil; pausedAt = nil
+        run = nil; log = nil; match = nil; cards = []; gains = []; guide = nil
+        hands.reset()
+        song = nil; session = nil; pausedAt = nil
         setPhase(.waiting)
         snapshot = Snapshot()
         if Self.usesTVApp { link.send(snapshot.encoded()) }
-        keepAwake(false)
+        if handsFree { refreshMenuCamera() } else { keepAwake(false) }
+    }
+
+    var hasRemoteCamera: Bool {
+        #if os(macOS)
+        remote.isConnected
+        #else
+        false
+        #endif
     }
 
     func calibrate() {
         engine.reset()
-        movers = [:]; states = [:]; calibration = [:]; game = nil; session = nil; pausedAt = nil; reachBy = nil; reached = []; songReach = [:]
+        movers = [:]; states = [:]; calibration = [:]; song = nil; session = nil; pausedAt = nil; reachBy = nil; reached = []; songReach = [:]
+        run = nil; cards = []; gains = []; smoother = SetupGuideSmoother(); guide = nil; guideSince = hostTime(); skipsGuide = false
+        hands.reset()
         sound.stop()
         setPhase(.calibrating)
+    }
+
+    func restart() {
+        if game == .overdrive { startOverdrive() } else { pausedAt = nil; startGame() }
+    }
+
+    /// Only the shape of the picture, for placing words.
+    var geometry: StageScene { StageScene(image: nil, aspect: frame?.aspect ?? 16.0 / 9, fieldOfView: engine.camera.horizontalFieldOfView, look: look, time: 0) }
+
+    @ObservationIgnored private var lastDrawn = 0.0
+    /// Times the first drawing of each camera picture.
+    func stageDrawn() {
+        guard let f = frame, f.time != lastDrawn else { return }
+        lastDrawn = f.time
+        drawn(capturedAt: f.time, readyAt: f.ingestedAt)
     }
 
     func pauseIfPlaying() { if phase == .playing { togglePause() } }
@@ -305,8 +400,12 @@ final class AppModel {
 
     func togglePause() {
         let now = hostTime()
+        if let run {
+            if phase == .paused { run.resume(now: now); log?.note(.resume, now: now); setPhase(.playing); sound.startMusic(in: 3) } else if phase == .playing { run.pause(now: now); log?.note(.pause, now: now); setPhase(.paused); sound.stop() }
+            return
+        }
         if let p = pausedAt {
-            game?.shift(by: now - p); songStart += now - p
+            song?.shift(by: now - p); songStart += now - p
             pausedAt = nil
             setPhase(.playing)
             sound.startMusic(in: songStart - now)
@@ -317,6 +416,8 @@ final class AppModel {
         }
     }
 
+    func switchLens(_ l: Lens) { lens = l; cameraPosition = l == .front ? .front : .back; if running { calibrate(); startCamera() } }
+
     func switchCamera(_ p: CameraSource.Position) {
         cameraPosition = p
         if running { calibrate(); startCamera() }
@@ -326,7 +427,35 @@ final class AppModel {
         do { engine.use(try d.make()); detectorChoice = d; save(d.rawValue, "detector") } catch { problem = "\(d.rawValue) could not be loaded: \(error)" }
     }
 
+    /// Where each player stood during calibration. Everything drawn and everything judged is placed from here.
+    var spaces: [Int: PlayerSpace] { movers.compactMapValues { m in m.baseline.map { PlayerSpace(home: $0.shoulder, torso: $0.torso) } } }
+
+    private func startOverdrive() {
+        engine.lockPlayers()
+        let now = hostTime(), aspect = frame?.aspect ?? 16.0 / 9, spaces = spaces
+        var settings = overdrive
+        // Never ask for a step out of the picture or into the other player.
+        var room = 1.2
+        for (id, me) in spaces {
+            var side = min(me.home.x, aspect - me.home.x)
+            for (other, you) in spaces where other != id { side = min(side, abs(you.home.x - me.home.x) / 2) }
+            room = min(room, side / me.torso - 0.75)
+        }
+        settings.room = max(0.45, room)
+        let fixed = UserDefaults.standard.integer(forKey: "seed"), seed = fixed > 0 ? UInt64(fixed) : UInt64.random(in: 1...UInt64.max)
+        run = OverdriveRun(settings: settings, seed: seed, spaces: spaces, now: now)
+        log = OverdriveLog(settings: settings, seed: seed, spaces: spaces, start: now, camera: cameraSummary)
+        dodgers = [Dodger(skill: Self.demoSkill, seed: seed), Dodger(skill: .init(reaction: 0.35, blunders: 0.12), seed: seed &+ 5)]
+        lastEvent = -1; cards = []; gains = []; handsUpSince = nil
+        setPhase(.playing)
+        sound.startMusic(in: 3)
+    }
+    @ObservationIgnored private var dodgers: [Dodger] = []
+    /// `-demoBlunders 0.3` makes the puppet clumsier.
+    private static var demoSkill: Dodger.Skill { .init(blunders: UserDefaults.standard.object(forKey: "demoBlunders") == nil ? 0.05 : UserDefaults.standard.double(forKey: "demoBlunders")) }
+
     private func startGame() {
+        if game == .overdrive { startOverdrive(); return }
         let seed = UInt32.random(in: 1...UInt32.max)
         // `-songLength 15` makes a short round for testing. A shorter chart is the start of the full one.
         let length = UserDefaults.standard.double(forKey: "songLength")
@@ -336,14 +465,14 @@ final class AppModel {
         // The same song for everyone, with the orbs at each player's own reach.
         let charts = movers.mapValues { Chart(seed: seed, difficulty: difficulty, length: seconds, reach: $0.reach) }
         songReach = movers.mapValues(\.reach)
-        game = LumenRun(charts: charts, start: songStart, displayDelay: displayDelay, rules: rules)
+        song = LumenRun(charts: charts, start: songStart, displayDelay: displayDelay, rules: rules)
         session = PlaySession(date: .now, seed: seed, difficulty: difficulty, length: seconds, displayDelay: displayDelay, rules: rules,
                               detector: Self.isDemo ? "Demo puppet" : detectorChoice.rawValue, camera: cameraSummary,
                               players: movers.compactMap { id, m in m.baseline.map { .init(id: id, baseline: $0, reach: m.reach) } }.sorted { $0.id < $1.id })
         snapshot.hitRadius = rules.radius; snapshot.early = rules.early; snapshot.late = rules.late
         playtests.latest = nil
         snapshot.seed = seed; snapshot.difficulty = difficulty
-        handsUpSince = nil
+        handsUpSince = nil; cards = []; gains = []
         setPhase(.playing)
         sound.startMusic(in: 3)
     }
@@ -378,18 +507,11 @@ final class AppModel {
         #if os(macOS)
         if mode == .phoneController, !remote.isConnected { return phase == .calibrating ? "Waiting for your iPhone" : "Lost the iPhone. It reconnects by itself, then press Resume." }
         #endif
-        guard phase == .calibrating else { return nil }
-        guard let f = frame else { return "Starting the camera" }
-        let seen = f.players.filter(\.isVisible)
-        if seen.isEmpty { return "Step into view, about 2 to 3 metres back" }
-        for p in seen {
-            let who = playerCount > 1 ? "Player \(p.id + 1): " : ""
-            if p.position(.leftKnee) == nil && p.position(.rightKnee) == nil { return who + "Step back until your knees are in view" }
-            if let x = p.position(.neck)?.x, x < 1.2 * p.torso || x > f.aspect - 1.2 * p.torso { return who + "Move toward the middle" }
-            if let y = p.position(.nose)?.y, y < 0.9 * p.torso { return who + "Step back a little, so raised hands stay in view" }
-        }
-        if screen == .playing, seen.count < playerCount { return "Waiting for player 2" }
-        if calibration.values.allSatisfy({ $0 >= 1 }) { return screen == .playing ? "Now stretch both arms out to the sides" : nil }
+        guard phase == .calibrating, screen == .playing || screen == .setup else { return nil }
+        guard let guide else { return "Starting the camera" }
+        if !guide.isReady, !skipsGuide { return guide.instruction }
+        if screen == .setup { return SetupGuide.readyText }
+        if calibration.count == activePlayers, calibration.values.allSatisfy({ $0 >= 1 }) { return "Now stretch both arms out to the sides" }
         return "Good. Now stand still"
     }
 
@@ -406,7 +528,11 @@ final class AppModel {
         if Self.isDemo { startDemo(); return }
         Task {
             do {
+                #if os(iOS)
+                try await engine.camera.start(lens: lens)
+                #else
                 try await engine.camera.start(cameraPosition, id: id)
+                #endif
                 cameraSummary = engine.camera.summary
             } catch CameraSource.Failure.noPermission {
                 problem = "Movement needs the camera to see you move. \(Self.cameraSettingHint)"
@@ -435,31 +561,39 @@ final class AppModel {
     /// The song the Mac is playing, so a puppet on the phone side can play along in tests.
     @ObservationIgnored var remoteDemo: (seed: UInt32, chart: Chart, start: Double)?
 
+    @ObservationIgnored private let demoCamera = SyntheticCamera()
+    @ObservationIgnored private let demoQueue = DispatchQueue(label: "movement.demo.picture", qos: .userInteractive)
+
     private func demoTick() {
         guard demo != nil else { return }
-        let now = hostTime()
-        let raws = (0..<(screen == .playing || screen == .controller ? playerCount : 1)).map { i in
-            let home = playerCount == 1 || (screen != .playing && screen != .controller) ? Vec(0.89, 0.36) : Vec(i == 0 ? 0.5 : 1.28, 0.36)
-            var body: SyntheticBody
-            if let game, phase == .playing {
+        let now = hostTime(), isGame = screen == .playing || screen == .controller || screen == .setup
+        let count = isGame ? activePlayers : 1
+        let bodies = (0..<count).map { i -> SyntheticBody in
+            let home = count == 1 ? Vec(0.89, 0.33) : Vec(i == 0 ? 0.47 : 1.31, 0.33)
+            if let run, phase == .playing || phase == .paused, dodgers.indices.contains(i) { return dodgers[i].body(run, player: i, now: now) }
+            if let song, phase == .playing {
                 // The second puppet is a little late, so the scores differ.
-                body = DemoPlayer(chart: game.charts[i] ?? game.charts.values.first!, home: home).body(at: now - songStart - displayDelay - (i == 1 ? 0.12 : 0))
-            } else if let remoteDemo, screen == .controller {
-                body = DemoPlayer(chart: remoteDemo.chart, home: home).body(at: now - remoteDemo.start - (i == 1 ? 0.12 : 0))
-            } else {
-                body = SyntheticBody(home: home, torso: 0.18)
-                if calibration[i] == 1, screen == .playing, phase == .calibrating { body.hands = [.left: Vec(-3, 0), .right: Vec(3, 0)] }
-                if calibration[i] == 1, screen == .diagnostics {
-                    body.hands = [.left: Vec(-1.05, 0.7 * sin(now * 4)), .right: Vec(1.05, 0.7 * cos(now * 4))]
-                    body.jump = max(0, sin(now * 1.3) - 0.8) * 2.2
-                    body.shift = 0.4 * sin(now * 0.7)
-                }
+                return DemoPlayer(chart: song.charts[i] ?? song.charts.values.first!, home: home).body(at: now - songStart - displayDelay - (i == 1 ? 0.12 : 0))
             }
-            return body.rawPose(noise: 0.02, using: &demoRandom)
+            if let remoteDemo, screen == .controller { return DemoPlayer(chart: remoteDemo.chart, home: home).body(at: now - remoteDemo.start - (i == 1 ? 0.12 : 0)) }
+            var body = SyntheticBody(home: home, torso: 0.18)
+            if calibration[i] == 1, screen == .playing, phase == .calibrating { body.hands = [.left: Vec(-3, 0), .right: Vec(3, 0)] }
+            if calibration[i] == 1, screen == .diagnostics {
+                body.hands = [.left: Vec(-1.05, 0.7 * sin(now * 4)), .right: Vec(1.05, 0.7 * cos(now * 4))]
+                body.jump = max(0, sin(now * 1.3) - 0.8) * 2.2
+                body.shift = 0.4 * sin(now * 0.7)
+            }
+            // In the menus it points around, resting now and then.
+            if !isGame, handsFree { body.hands[.right] = Vec(0.6 + 0.65 * sin((now / 3).rounded(.down) * 2.1), 0.1 + 0.4 * cos((now / 3).rounded(.down) * 1.3)) }
+            return body
         }
+        let raws = bodies.map { $0.rawPose(noise: 0.012, using: &demoRandom) }
         // In the delay test the puppet "sees" the flashes 80 ms late, so the answer is known.
-        let light = delayTest.isLit(at: now - 0.08) ? 0.6 : 0.1
-        engine.ingest(raws, time: now, aspect: 16.0 / 9, inference: 0, light: light)
+        let light = delayTest.isLit(at: now - 0.08) ? 0.6 : screen == .delayTest ? 0.1 : 0.5
+        demoQueue.async { [demoCamera, engine] in
+            let picture = demoCamera.picture(bodies.map { $0.joints() })
+            engine.ingest(raws, time: now, aspect: demoCamera.aspect, inference: 0, light: light, image: picture.map { CameraImage($0) })
+        }
     }
 
     // MARK: Per frame
@@ -472,7 +606,10 @@ final class AppModel {
         if screen == .controller { return }
         latency.add(.camera, f.cameraDelay, at: f.time)
         latency.add(.inference, f.inference, at: f.time)
+        if screen == .playing || screen == .setup, phase == .calibrating { lookAtSetup(f) }
         for p in f.players {
+            // A standing pose taken in the wrong place would put the whole game in the wrong place.
+            if screen == .playing, phase == .calibrating, guide?.isReady != true, !skipsGuide { movers[p.id] = nil; if calibration[p.id] != nil { calibration[p.id] = nil }; continue }
             let mover = movers[p.id] ?? MoveDetector()
             movers[p.id] = mover
             if mover.baseline == nil {
@@ -484,46 +621,109 @@ final class AppModel {
             movers[id] = nil; states[id] = nil; calibration[id] = nil
         }
         if screen == .playing { advance(f) }
+        point(f)
         publish(f)
         latency.add(.processing, hostTime() - f.ingestedAt, at: f.time)
     }
 
+    /// Where to stand, and what is wrong with the picture.
+    private func lookAtSetup(_ f: TrackingFrame) {
+        let g = smoother.update(SetupGuide(poses: f.players, aspect: f.aspect, light: f.light > 0 ? f.light : nil, players: activePlayers, fieldOfView: engine.camera.horizontalFieldOfView), at: f.time)
+        if g != guide { guide = g }
+        // Furniture may hide the feet and a Mac's camera may not see that far down. After a while that is good enough,
+        // as long as everybody is there and in the right place.
+        let stuck = g.checks.contains { $0.state == .bad && [.players, .centred, .light].contains($0.kind) }
+        if g.isReady || stuck || f.players.contains(where: { $0.position(.leftKnee) == nil && $0.position(.rightKnee) == nil }) { guideSince = f.time } else if screen == .playing, f.time - guideSince > 7 { skipsGuide = true }
+    }
+
+    /// Hands as a pointer in menus, and held poses as buttons in games.
+    private func point(_ f: TrackingFrame) {
+        let isMenu = handsFree && [.home, .progress, .settings].contains(screen) || screen == .playing && (phase == .paused || phase == .results)
+        hands.update(f.players, time: f.time, points: isMenu)
+        guard screen == .playing, let b = hands.pressed else { return }
+        switch (b, phase) {
+        case (.pause, .playing): togglePause()
+        case (.again, .paused): togglePause()
+        default: break
+        }
+    }
+
     private func advance(_ f: TrackingFrame) {
+        if game == .overdrive, phase == .playing, let run {
+            let now = hostTime()
+            log?.add(f.players, now: now)
+            run.update(f.players, now: now)
+            for e in run.events where e.id > lastEvent { lastEvent = e.id; sound.play(e) }
+            if run.isOver { finishOverdrive(run); resultsAt = f.time; sound.stop(); setPhase(.results) }
+            return
+        }
         switch phase {
         case .calibrating:
-            guard movers.count == playerCount, movers.values.allSatisfy({ $0.baseline != nil }) else { reachBy = nil; reached = []; return }
+            guard movers.count == activePlayers, movers.values.allSatisfy({ $0.baseline != nil }) else { reachBy = nil; reached = []; return }
             // Then a moment with both arms out, to measure real reach. After six seconds the arm lengths seen so far do.
             for p in f.players where movers[p.id]?.measureReach(p) == true { reached.insert(p.id) }
-            if let by = reachBy { if reached.count == playerCount || f.time > by { startGame() } } else { reachBy = f.time + 6 }
+            if let by = reachBy { if game != .lumen || reached.count == activePlayers || f.time > by { startGame() } } else { reachBy = f.time + 6 }
         case .playing:
-            guard let game else { return }
+            guard let song else { return }
             for (id, s) in states {
-                let before = game.scores[id]?.total ?? 0
-                game.update(player: id, state: s)
-                if let score = game.scores[id], score.total > before, let last = score.recent.last { sound.play(last.result) }
+                let before = song.scores[id]?.total ?? 0
+                song.update(player: id, state: s)
+                if let score = song.scores[id], score.total > before, let last = score.recent.last { sound.play(last.result) }
             }
-            session?.add(f.players, songTime: game.songTime(at: f.time), delay: hostTime() - f.time)
-            if game.isOver(at: hostTime()) { saveSession(); resultsAt = f.time; sound.stop(); setPhase(.results) }
+            session?.add(f.players, songTime: song.songTime(at: f.time), delay: hostTime() - f.time)
+            if song.isOver(at: hostTime()) { saveSession(); resultsAt = f.time; sound.stop(); setPhase(.results) }
         case .results:
             // Both hands up for a second starts another round.
             guard f.time - resultsAt > 2, states.values.contains(where: \.handsUp) else { handsUpSince = nil; return }
-            if let since = handsUpSince { if f.time - since > 1 { startGame() } } else { handsUpSince = f.time }
+            if let since = handsUpSince { if f.time - since > 1 { playAgain() } } else { handsUpSince = f.time }
         case .waiting, .paused: break
         }
     }
 
+    private func finishOverdrive(_ run: OverdriveRun) {
+        let ids = run.spaces.keys.sorted { run.spaces[$0]!.home.x < run.spaces[$1]!.home.x }, mode = run.settings.mode
+        if mode == .versus { match?.finish(winner: run.winner) }
+        cards = ids.enumerated().map { seat, id in RoundSummary.overdrive(run, player: id, name: household.profile(seat).name) }
+        gains = []
+        if mode != .tutorial {
+            for (seat, id) in ids.enumerated() {
+                let s = run.scores[id]!
+                let g = household.add(RoundResult(game: .overdrive, mode: mode.rawValue, modeTitle: mode.title, date: .now, score: s.score, seconds: run.played, good: s.avoided, total: s.faced, perfect: s.perfects,
+                                                  bestStreak: s.bestCombo, isWin: mode == .versus ? run.winner == id : nil), seat: seat)
+                gains.append(g); cards[seat].isRecord = g.isRecord
+            }
+        }
+        if let log { playtests.add(log) }
+        log = nil
+    }
+
+    private func finishSong(_ song: LumenRun) {
+        let ids = song.charts.keys.sorted { (spaces[$0]?.home.x ?? 0) < (spaces[$1]?.home.x ?? 0) }
+        cards = []; gains = []
+        for (seat, id) in ids.enumerated() {
+            guard let s = song.scores[id] else { continue }
+            let hit = s.total - s.counts[0], report = HitReport(song.records(id), score: s.score)
+            let g = household.add(RoundResult(game: .lumen, mode: "song.\(difficulty.rawValue)", modeTitle: difficulty.name, date: .now, score: s.score, seconds: song.charts[id]?.duration ?? 0, good: hit, total: s.total, perfect: s.counts[3], bestStreak: s.bestCombo), seat: seat)
+            gains.append(g)
+            cards.append(RoundSummary(title: household.profile(seat).name, headline: "Lumen Run, \(difficulty.name)", score: s.score, isRecord: g.isRecord, stars: s.stars,
+                                      lines: [.init("Hit", "\(hit) of \(s.total)"), .init("Perfect", "\(s.counts[3])"), .init("Great", "\(s.counts[2])"), .init("Longest streak", "\(s.bestCombo)")],
+                                      note: report.trackingLosses > 0 ? "\(report.trackingLosses) misses because the camera lost a hand" : report.reasons.first.map { "Most misses: \($0.0.text)" } ?? ""))
+        }
+    }
+
     private func saveSession() {
-        guard let game, let session else { return }
-        game.finish()
-        playtests.add(session, live: Dictionary(uniqueKeysWithValues: session.players.map { ($0.id, HitReport(game.records($0.id), score: game.scores[$0.id]?.score ?? 0)) }))
+        guard let song, let session else { return }
+        song.finish()
+        finishSong(song)
+        playtests.add(session, live: Dictionary(uniqueKeysWithValues: session.players.map { ($0.id, HitReport(song.records($0.id), score: song.scores[$0.id]?.score ?? 0)) }))
         self.session = nil
     }
 
     /// For the hit debug overlay.
     func hitDebug() -> [HitDebug] {
-        guard let game, phase == .playing || phase == .paused else { return [] }
+        guard let song, phase == .playing || phase == .paused else { return [] }
         let now = (pausedAt ?? hostTime()) - songStart - displayDelay
-        return game.charts.keys.sorted().map { HitDebug(game: game, player: $0, now: now) }
+        return song.charts.keys.sorted().map { HitDebug(game: song, player: $0, now: now) }
     }
 
     private func publish(_ f: TrackingFrame) {
@@ -537,19 +737,21 @@ final class AppModel {
             // Before calibration there is no standing pose yet, so centre on the shoulders as they are.
             let base = movers[p.id]?.baseline
             let origin = base?.shoulder ?? p.position(.neck) ?? .zero, torso = base?.torso ?? p.torso
+            // Over the live picture everything belongs to the moment of that picture. Only the separate TV app looks ahead.
+            let ahead = Self.usesTVApp ? now + displayDelay : f.time
             for j in Joint.allCases {
                 // Drawn where the joint will be when the TV shows it. The engine caps how far it looks ahead.
-                if let at = p.position(j, at: now + displayDelay) { s.joints[j.rawValue] = Vec((at.x - origin.x) / torso, (origin.y - at.y) / torso) }
+                if let at = p.position(j, at: ahead) { s.joints[j.rawValue] = Vec((at.x - origin.x) / torso, (origin.y - at.y) / torso) }
             }
             s.reach = songReach[p.id] ?? movers[p.id]?.reach ?? .typical
             for side in Side.allCases {
                 guard let wrist = p.position(side.wrist) else { continue }
                 // The very fist the hit rules use, moved ahead like the rest of the body.
-                if let hand = states[p.id]?.hands[side], base != nil, let ahead = p.position(side.wrist, at: now + displayDelay) {
-                    s.fists[side.rawValue] = hand + Vec(ahead.x - wrist.x, wrist.y - ahead.y) / torso
+                if let hand = states[p.id]?.hands[side], base != nil, let next = p.position(side.wrist, at: ahead) {
+                    s.fists[side.rawValue] = hand + Vec(next.x - wrist.x, wrist.y - next.y) / torso
                 } else if let h = p.hand(side) { s.fists[side.rawValue] = Vec((h.x - origin.x) / torso, (origin.y - h.y) / torso) }
             }
-            if let score = game?.scores[p.id] {
+            if let score = song?.scores[p.id] {
                 s.score = score.score; s.combo = score.combo; s.bestCombo = score.bestCombo; s.stars = score.stars; s.recent = score.recent
             }
             return s
@@ -585,7 +787,7 @@ final class AppModel {
 
     /// What the Mac tells the phone.
     var hostNote: HostNote {
-        HostNote(phase: phase.rawValue, isActive: running, players: screen == .playing ? playerCount : 2, side: cameraPosition.rawValue,
+        HostNote(phase: phase.rawValue, isActive: running, players: screen == .playing || screen == .setup ? activePlayers : 2, side: cameraPosition.rawValue,
                  seed: snapshot.seed, level: Int(snapshot.difficulty.rawValue), song: (pausedAt ?? hostTime()) - songStart - displayDelay)
     }
 

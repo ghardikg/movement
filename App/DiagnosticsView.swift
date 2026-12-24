@@ -13,7 +13,8 @@ struct TrackingPreview: View {
         ZStack {
             Color.black
             ZStack {
-                CameraPreview(session: model.engine.camera.session)
+                // The very pictures the bodies were found in, so the dots cannot run ahead of the person.
+                LiveStage(key: "preview", quality: .performance) { model.plainPicture() }
                 Canvas { g, size in
                     guard let f = model.frame else { return }
                     defer { if model.screen == .diagnostics, !model.hasExternalDisplay { model.drawnPreview(f) } }

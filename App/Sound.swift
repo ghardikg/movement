@@ -42,6 +42,30 @@ final class Sound {
         n.play()
     }
 
+    func play(_ e: OverdriveEvent) {
+        switch e.kind {
+        case let .passed(how, _): if how == .perfect { play(.perfect) } else if how == .near { play(.great) } else { play(.good) }
+        case .hit: ring(thud)
+        case .lifeGained, .streak: ring(chime)
+        case .lesson(true): ring(chime)
+        case .out, .lesson: break
+        }
+    }
+    private lazy var thud: AVAudioPCMBuffer = {
+        let b = buffer(0.4); add(b, at: 0, 0.4, 58, 0.5, decay: 12); add(b, at: 0, 0.15, 180, 0.18, decay: 30)
+        for i in 0..<Int(0.08 * format.sampleRate) { b.floatChannelData![0][i] += Float.random(in: -0.25...0.25) * Float(exp(-Double(i) / format.sampleRate * 50)) }
+        return b
+    }()
+    private lazy var chime: AVAudioPCMBuffer = {
+        let b = buffer(0.6); for (i, p) in [659.25, 783.99, 1046.5, 1318.5].enumerated() { add(b, at: Double(i) * 0.07, 0.35, p, 0.15, decay: 9) }
+        return b
+    }()
+    private func ring(_ b: AVAudioPCMBuffer) {
+        guard engine.isRunning else { return }
+        let n = effects[nextEffect]; nextEffect = (nextEffect + 1) % effects.count
+        n.scheduleBuffer(b, at: nil, options: .interrupts); n.play()
+    }
+
     /// `-mute YES` keeps automated tests quiet.
     static let isMuted = UserDefaults.standard.bool(forKey: "mute")
 

@@ -1,84 +1,32 @@
+import MotionCore
 import GameCore
 import GameRender
 import MotionCapture
 import PoseLink
 import SwiftUI
 
-/// The first screen: how the camera, the game and the TV are connected. Everything chosen here is remembered.
-struct HomeView: View {
+/// How the camera, the game and the TV are connected. Everything chosen here is remembered.
+struct ConnectionSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     @State private var showsReport = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 30) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Lumen Run").font(.system(size: 48, weight: .heavy, design: .rounded)).lineLimit(1).minimumScaleFactor(0.5)
-                Text("Punch the lights. Duck, jump and lean past the rest.")
-                    .font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button { go() } label: {
-                    Text(goTitle).font(.title2.bold()).lineLimit(1).fixedSize().foregroundStyle(Palette.night).padding(.horizontal, 44).padding(.vertical, 13)
-                        .background(Palette.move, in: .capsule)
-                }
-                .buttonStyle(.plain).keyboardShortcut(.defaultAction).padding(.top, 6)
-                Text(summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 8) {
-                    Button("Playtest reports and hit settings") { showsReport = true }
-                    Button("Tracking benchmark") { model.openBenchmark() }
-                    Button("Tracking diagnostics") { model.openDiagnostics() }
-                }.padding(.top, 8)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
+        NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(PlayMode.available) { ModeCard(mode: $0) }
                     VStack(spacing: 13) { options }.padding(16).background(.white.opacity(0.06), in: .rect(cornerRadius: 16))
-                }.padding(.vertical, 20)
+                    Button("Playtest reports and hit settings") { showsReport = true }
+                }.padding(20)
             }
-            .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
-            #if os(macOS)
-            .frame(width: 430)
-            #else
-            .frame(width: 390)
-            #endif
+            .navigationTitle("Camera and TV")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         #if os(macOS)
-        .frame(maxWidth: 1000)
+        .frame(width: 520, height: 620)
         #endif
-        #if os(macOS)
-        .padding(.horizontal, 24)
-        #endif
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showsReport) { PlaytestReport() }
-        .background(LinearGradient(colors: [Palette.night, Palette.dusk], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
-    }
-
-    // MARK: Start
-
-    private func go() {
-        #if os(iOS)
-        if model.mode == .phoneController { model.openController(); return }
-        #endif
-        model.play()
-    }
-
-    private var goTitle: String {
-        #if os(iOS)
-        model.mode == .phoneController ? "Connect" : "Play"
-        #else
-        "Play"
-        #endif
-    }
-
-    private var summary: String {
-        #if os(macOS)
-        let camera = model.mode == .phoneController ? (model.remote.isConnected ? "iPhone camera" : "iPhone not connected yet")
-            : model.cameras.first { $0.id == model.cameraID }?.name ?? "Default camera"
-        let screen = model.display.selection == GameDisplay.here ? nil : model.display.others.first { $0.name == model.display.selection } ?? model.display.others.first
-        return "\(camera), game on \(screen?.name ?? "this screen")."
-        #else
-        model.mode == .phoneController ? "This iPhone is the camera." : model.hasExternalDisplay ? "TV connected." : "No TV connected. The game shows here."
-        #endif
     }
 
     // MARK: Options
@@ -101,14 +49,12 @@ struct HomeView: View {
         DisplayPicker(display: model.display)
         #else
         if model.mode == .phoneStandalone {
-            row("Camera") { side($model.cameraPosition) }
+            row("Lens") { Picker("Lens", selection: $model.lens) { ForEach(Lens.allCases, id: \.self) { Text($0.name).tag($0) } } }
             note(model.hasExternalDisplay ? "The TV shows the game. This iPhone shows the camera picture."
                  : "To use the TV: open Control Center, tap Screen Mirroring and pick your TV. Then prop the iPhone up below the TV, on its side.")
         }
         #endif
         if model.mode != .phoneController || PlayMode.available.first == .macStandalone {
-            row("Players") { Picker("Players", selection: $model.playerCount) { Text("1").tag(1); Text("2").tag(2) }.pickerStyle(.segmented) }
-            row("Level") { Picker("Level", selection: $model.difficulty) { ForEach(Difficulty.allCases, id: \.self) { Text($0.name) } }.pickerStyle(.segmented) }
             delay
         } else {
             note("The Mac shows the game and has the settings. You'll pick the Mac next.")
@@ -128,14 +74,11 @@ struct HomeView: View {
             HStack {
                 Text("If hits feel late, raise this or measure it.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Measure") { model.openDelayTest() }.controlSize(.small)
+                Button("Measure") { dismiss(); model.openDelayTest() }.controlSize(.small)
             }
         }
     }
 
-    private func side(_ b: Binding<CameraSource.Position>) -> some View {
-        Picker("Camera", selection: b) { Text("Front").tag(CameraSource.Position.front); Text("Back").tag(CameraSource.Position.back) }.pickerStyle(.segmented)
-    }
 }
 
 @MainActor private func row(_ name: String, @ViewBuilder _ content: () -> some View) -> some View {

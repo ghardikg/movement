@@ -116,7 +116,9 @@ struct GameScreen: View {
         switch model.screen {
         case .delayTest: FlashView()
         case .benchmark: BenchmarkPrompt()
-        default: LumenView(waitingText: "Getting ready", onDraw: { model.drawn(capturedAt: $0.capturedAt, readyAt: $0.sentAt) }, debug: model.showsHits ? { model.hitDebug() } : nil) { model.current() }
+        case .home, .progress, .settings: MenuScreen(isTV: true)
+        case .diagnostics: TrackingPreview()
+        default: StagePane(key: "tv").modifier(HandLayer(isPrimary: true))
         }
     }
 }

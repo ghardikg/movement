@@ -120,9 +120,44 @@ func save(_ i: CGImage?, _ path: String) {
     input.markAsFinished(); await writer.finishWriting(); print("wrote \(path)")
 }
 
+/// The pictures on the game cards: real scenes with the puppet on the right, where the menu leaves room.
+@MainActor func covers(_ folder: String) {
+    func write(_ s: StageScene, _ name: String) {
+        guard let i = StageRenderer.shared?.image(s, width: 1920, height: 1080), let d = NSBitmapImageRep(cgImage: i).representation(using: .jpeg, properties: [.compressionFactor: 0.82]) else { return }
+        try? d.write(to: URL(fileURLWithPath: "\(folder)/cover-\(name).jpg")); print("wrote cover-\(name)")
+    }
+    let camera = SyntheticCamera(width: 1920, height: 1080), home = Vec(1.25, 0.40), space = PlayerSpace(home: home, torso: 0.27)
+    var look = StageLook(); look.dim = 0.35; look.blur = 0.0
+    let run = OverdriveRun(settings: OverdriveSettings(mode: .timeAttack, difficulty: .hard, room: 1.2), seed: 11, spaces: [0: space], now: 0)
+    var dodger = Dodger(skill: .init(), seed: 1), rng = SeededRandom(3), now = 0.0, left = 6
+    let tracker = BodyTracker()
+    while now < 85, left > 0 {
+        now += 1 / 30.0
+        let body = dodger.body(run, player: 0, now: now)
+        run.update(tracker.update([body.rawPose(noise: 0.004, using: &rng)], time: now), now: now)
+        let t = run.time(at: now)
+        if let o = run.obstacles.first(where: { $0.arrival > t }), [.opening, .duckBar, .diagonal, .rotating].contains(o.pattern), abs(o.arrival - t - 0.3) < 0.017 {
+            var s = StageScene(image: camera.picture([body.joints()]), aspect: camera.aspect, look: look, time: now)
+            OverdrivePainter(look: look).paint(run, into: &s, now: now); write(s, left == 6 ? "overdrive" : "overdrive-\(left)"); left -= 1
+        }
+    }
+    let chart = Chart(seed: 9, difficulty: .hard), demo = DemoPlayer(chart: chart, home: home, torso: 0.27), painter = LumenPainter(look: look)
+    var n = 0
+    for f in 0..<(38 * 30) {
+        let song = Double(f) / 30, b = demo.body(at: song)
+        var snap = Snapshot(); snap.phase = .playing; snap.seed = 9; snap.difficulty = .hard; snap.songTime = song
+        var p = Snapshot.Player(); p.id = 0; p.isVisible = true; for (s, v) in b.hands { p.fists[s.rawValue] = v }
+        snap.players = [p]
+        var s = StageScene(image: nil, aspect: camera.aspect, look: look, time: song)
+        painter.paint(snap, song: song, spaces: [0: space], into: &s, clock: song)
+        if f % 190 == 150 { s.image = camera.picture([b.joints()]); write(s, n == 0 ? "lumen" : "lumen-\(n)"); n += 1 }
+    }
+}
+
 let args = CommandLine.arguments
 switch args.dropFirst().first {
 case "pictures" where args.count > 2: await pictures(args[2])
+case "covers" where args.count > 2: await covers(args[2])
 case "speed": await speed()
 case "film" where args.count > 2: try await film(args[2], seconds: args.count > 3 ? Double(args[3]) ?? 40 : 40)
 default: print("stagebench pictures <folder> | speed | film <file.mp4> [seconds]")

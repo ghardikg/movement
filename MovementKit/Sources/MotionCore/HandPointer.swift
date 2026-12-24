@@ -111,15 +111,15 @@ public struct PoseButtons: Sendable {
         // Left arm straight out, halfway down, and the right one hanging: pause.
         if la.isStraight, (28...62).contains(la.below), ra.below > 72 { return .pause }
         // Both arms straight up.
-        if la.below < -62, ra.below < -62 { return .again }
+        if la.below < -62, ra.below < -62, la.isStraight, ra.isStraight, la.length > 0.7 * p.torso, ra.length > 0.7 * p.torso { return .again }
         return nil
     }
     /// Degrees below horizontal, pointing away from the body.
-    private static func arm(_ p: PlayerPose, _ s: Side) -> (below: Double, isStraight: Bool)? {
+    private static func arm(_ p: PlayerPose, _ s: Side) -> (below: Double, isStraight: Bool, length: Double)? {
         guard let a = p.joints[s.shoulder], let b = p.joints[s.elbow], let c = p.joints[s.wrist], !b.isInferred, !c.isInferred, c.confidence > 0.25 else { return nil }
         let out = s == .left ? -1.0 : 1.0, d = c.position - a.position, u = b.position - a.position, f = c.position - b.position
         let below = atan2(d.y, max(d.x * out, 0.0001)) * 180 / .pi
         let bend = simd_dot(simd_normalize(u), simd_normalize(f))
-        return (below, bend > 0.88)
+        return (below, bend > 0.88, simd_length(d))
     }
 }

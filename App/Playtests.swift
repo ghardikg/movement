@@ -12,7 +12,7 @@ final class Playtests {
     /// The song that just ended.
     var latest: Result?
     private(set) var saved: [Entry] = []
-    static let keep = 10
+    nonisolated static let keep = 10
 
     nonisolated static var folder: URL { URL.applicationSupportDirectory.appendingPathComponent("Movement/Playtests") }
 
@@ -29,15 +29,24 @@ final class Playtests {
         latest = Result(session: session, live: live)
         // Songs played by the puppet are only worth keeping when a test asks for it.
         guard !AppModel.isDemo || UserDefaults.standard.bool(forKey: "keepDemo") else { return }
+        write(session, to: Self.folder, date: session.date) { self.refresh() }
+    }
+
+    /// Rounds of Overdrive, as joint positions and never pictures.
+    func add(_ log: OverdriveLog) {
+        guard !AppModel.isDemo || UserDefaults.standard.bool(forKey: "keepDemo") else { return }
+        write(log, to: Self.folder.appendingPathComponent("Overdrive"), date: log.date) {}
+    }
+
+    private func write<T: Encodable & Sendable>(_ value: T, to folder: URL, date: Date, then: @escaping @MainActor () -> Void) {
         Task.detached(priority: .utility) {
             let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
-            try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-            try? JSONEncoder().encode(session).write(to: Self.folder.appendingPathComponent(f.string(from: session.date) + ".json"), options: .atomic)
-            await MainActor.run {
-                self.refresh()
-                for old in self.saved.dropFirst(Self.keep) { try? FileManager.default.removeItem(at: old.url) }
-                self.saved = Array(self.saved.prefix(Self.keep))
-            }
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? JSONEncoder().encode(value).write(to: folder.appendingPathComponent(f.string(from: date) + ".json"), options: .atomic)
+            // Only the newest ones stay. Names start with the date.
+            let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+            for old in files.dropFirst(Self.keep) { try? FileManager.default.removeItem(at: old) }
+            await then()
         }
     }
 
