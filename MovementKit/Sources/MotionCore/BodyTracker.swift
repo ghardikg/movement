@@ -64,6 +64,7 @@ public final class BodyTracker {
         if !isLocked {
             players.removeAll { time - $0.lastSeen > config.forgetAfter }
             let newcomers = bodies.indices.filter { !used.contains($0) }.sorted { bodies[$0].torso > bodies[$1].torso }
+                .prefix(max(1, config.maxPlayers - players.count)).sorted { bodies[$0].center.x < bodies[$1].center.x } // Arriving together, player 1 is the one on the left.
             for b in newcomers where players.count < config.maxPlayers {
                 let body = bodies[b]
                 // The detector sometimes reports one person twice.

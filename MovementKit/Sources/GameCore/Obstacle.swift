@@ -63,6 +63,8 @@ public struct Obstacle: Moving, Sendable, Equatable, Codable, Identifiable {
     public var hint: MoveHint
     /// A neutral stance would be hit, so getting past it takes a move and earns points.
     public var isThreat = true
+    /// For walls with a hole in the shape of a pose: that pose.
+    public var stance: Stance?
 
     public init(id: Int = 0, pattern: Pattern, arrival: Double = 0, speed: Double = 6, pieces: [Piece], hint: MoveHint) {
         self.id = id; self.pattern = pattern; self.arrival = arrival; self.speed = speed; self.pieces = pieces; self.hint = hint
@@ -270,7 +272,9 @@ public struct Course: Sendable {
             var poses = [Stance(arms: .up), Stance(arms: .wide), Stance(step: s * 0.6 * min(1, reach / 0.6), arms: .up), Stance(arms: .tucked)]
             if limits.maxSquat > 0.5 { poses += [Stance(squat: 0.75, arms: .wide), Stance(squat: 0.75, arms: .up)] }
             if reach > 0.5 { poses.append(Stance(lean: s * 0.45, arms: .wide)) }
-            return [thing(Self.cutOut(poses.randomElement(using: &rng)!, width: wide, room: mix(0.21, 0.17)), .pose)]
+            let stance = poses.randomElement(using: &rng)!
+            var o = thing(Self.cutOut(stance, width: wide, room: mix(0.21, 0.17)), .pose); o.stance = stance
+            return [o]
         case .alternating:
             return (0..<(heat > 0.5 ? 4 : 3)).map { thing(side($0 % 2 == 0 ? s : -s), s > 0 ? .left : .right) }
         case .multiStage: return [thing(bar(), .duck), thing(side(s), s > 0 ? .left : .right), thing(wall(0, 0.66), .armsIn)]
@@ -283,11 +287,17 @@ public struct Course: Sendable {
     static func cutOut(_ stance: Stance, width: Double, room: Double) -> [Piece] {
         let body = stance.body(), size = 0.25, top = 1.45
         var out: [Piece] = []
+        /// Blocks that continue the row below become one taller block.
+        func add(_ a: Double, _ b: Double, _ y: Double) {
+            if let i = out.lastIndex(where: { abs($0.at.x - (a + b) / 2) < 1e-6 && abs($0.half.x - (b - a) / 2) < 1e-6 && abs($0.at.y + $0.half.y - (y - size / 2)) < 1e-6 }) {
+                out[i].at.y += size / 2; out[i].half.y += size / 2
+            } else { out.append(Piece(Vec((a + b) / 2, y), half: Vec((b - a) / 2, size / 2), depth: 0.16)) }
+        }
         var y = floor + size / 2
         while y < top {
             var run: (Double, Double)?
             var x = -width + size / 2
-            func close() { if let r = run { out.append(Piece(Vec((r.0 + r.1) / 2, y), half: Vec((r.1 - r.0) / 2, size / 2), depth: 0.16)) }; run = nil }
+            func close() { if let r = run { add(r.0, r.1, y) }; run = nil }
             while x < width {
                 let cell = Shape.box(Vec(x, y), half: Vec(size / 2, size / 2))
                 // The hole reaches the floor, so nobody has to worry about their feet.

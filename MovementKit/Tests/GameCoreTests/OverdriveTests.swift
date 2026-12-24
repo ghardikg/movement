@@ -73,3 +73,13 @@ struct Rig {
         }
     }
 }
+@Suite struct MatchTests {
+    @Test func theClumsyPlayerLosesTheMatch() {
+        for seed in 1...4 as ClosedRange<UInt64> {
+            var rig = Rig(); rig.seed = seed; rig.settings = OverdriveSettings(mode: .versus, room: 1.0); rig.skill2 = .init(blunders: 0.4)
+            let r = rig.play()
+            print("MATCH", r.seconds, r.run.scores[0]!.hits, r.run.scores[1]!.hits)
+            #expect(r.run.winner == 0); #expect(r.run.scores[1]!.isOut); #expect(r.run.scores[0]!.hits == 0)
+        }
+    }
+}

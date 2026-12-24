@@ -203,7 +203,7 @@ public final class OverdriveRun {
     public func update(_ poses: [PlayerPose], now: Double) {
         guard state != .over, state != .paused else { return }
         var seen: [Int: Body] = [:]
-        for p in poses { if let space = spaces[p.id] { let b = Body(p, in: space); if p.isVisible, b.isTrackable { seen[p.id] = b } } }
+        for p in poses { if let space = spaces[p.id] { let b = Body(p, in: space); if p.isVisible, b.isTrackable, isInPlace(b) { seen[p.id] = b } } }
         for p in active { if seen[p] != nil { seenSince[p] = seenSince[p] ?? now; lostSince[p] = nil } else { seenSince[p] = nil; lostSince[p] = lostSince[p] ?? now } }
 
         switch state {
@@ -230,6 +230,12 @@ public final class OverdriveRun {
         if let s = settings.mode.seconds, played >= s { state = .over }
         if settings.mode == .precision, made >= Self.precisionCount, obstacles.allSatisfy({ $0.end < clock }) { state = .over }
         if settings.mode == .tutorial, lesson >= Self.lessons.count { state = .over }
+    }
+
+    /// Next to the course nothing could ever hit, so that counts as having left.
+    private func isInPlace(_ b: Body) -> Bool {
+        guard let c = (b[.chest] ?? b[.hips])?.shape.bounds else { return false }
+        return abs(c.min.x + c.max.x) / 2 < settings.limits.range + 0.75
     }
 
     private func judge(_ p: Int, _ body: Body?, from before: Double) {

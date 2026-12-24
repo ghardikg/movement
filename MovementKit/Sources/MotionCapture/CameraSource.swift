@@ -12,23 +12,74 @@ public final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferD
         public var isPhone: Bool
     }
 
+    public typealias Lens = MotionCore.Lens
+
+    /// What the camera is really doing, which can differ from what was asked.
+    public struct Status: Sendable, Equatable {
+        public var summary = ""
+        public var id: String?
+        public var lens: Lens?
+        /// True when the wanted lens is missing and another one took its place.
+        public var isFallback = false
+        /// Ask `needsCorrection` before correcting any point.
+        public var distortion = DistortionHandling.notNeeded
+        /// Degrees across the delivered picture, after correction and turned with the phone. Nil on a Mac, which does not say.
+        public var fieldOfView: Double?
+        public var format: FormatChoice?
+        public var fps = 0
+    }
+
     public let session = AVCaptureSession()
     /// Called on the camera queue with the frame, its capture time on the host clock, and how long it took to arrive.
     public var onFrame: ((CVPixelBuffer, Double, Double) -> Void)?
     public var onDrop: (() -> Void)?
-    /// What the camera was actually set to, for the diagnostics screen. Read on the main thread after `start`.
-    public private(set) var summary = ""
+    /// Called on the camera queue: true when a call, another app or heat takes the camera away, false when it is back. iOS only.
+    public var onInterruption: ((Bool) -> Void)?
 
-    /// The camera in use. Read on the main thread after `start`.
-    public private(set) var currentID: String?
+    /// Safe to read from any thread. Heat, dim light and turning the phone change it while running.
+    public var status: Status { lock.withLock { _status } }
+    /// What the camera was actually set to, for the diagnostics screen.
+    public var summary: String { status.summary }
+    /// The camera in use.
+    public var currentID: String? { status.id }
+    public var currentLens: Lens? { status.lens }
+    public var isLensFallback: Bool { status.isFallback }
+    public var distortion: DistortionHandling { status.distortion }
+    public var horizontalFieldOfView: Double? { status.fieldOfView }
 
+    private let lock = NSLock()
+    private var _status = Status()
     private let queue = DispatchQueue(label: "movement.camera", qos: .userInteractive)
     private let output = AVCaptureVideoDataOutput()
     private var device: AVCaptureDevice?
+    /// Between `start` and `stop`, even while something else has the camera.
+    private var wanted = false
     #if os(iOS)
+    private var quality = CameraQuality.automatic
+    private var thermal = ThermalStepper(), shutter = ShutterGovernor()
+    private var appliedSteps = 0, lastCheck = 0.0
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationWatch: NSKeyValueObservation?
     #endif
+
+    public override init() {
+        super.init()
+        #if os(iOS)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(interrupted), name: AVCaptureSession.wasInterruptedNotification, object: session)
+        center.addObserver(self, selector: #selector(interruptionEnded), name: AVCaptureSession.interruptionEndedNotification, object: session)
+        center.addObserver(self, selector: #selector(failed), name: AVCaptureSession.runtimeErrorNotification, object: session)
+        #endif
+    }
+
+    /// The real lenses this iPhone has. Empty on a Mac and in the simulator. Looking does not turn any of them on.
+    public static func lenses() -> [Lens] {
+        #if os(iOS) && !targetEnvironment(simulator)
+        Lens.allCases.filter { device(for: $0) != nil }
+        #else
+        []
+        #endif
+    }
 
     /// Cameras to choose from. Looking does not turn any of them on.
     public static func cameras() -> [Camera] {
@@ -42,22 +93,37 @@ public final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferD
 
     /// `id` picks one of `cameras()`. If it is unplugged, the default camera is used.
     public func start(_ position: Position, id: String? = nil) async throws {
+        try await start(lens: position == .front ? .front : .wide, id: id)
+    }
+
+    /// Nil means the widest rear lens. If the lens is missing, see `Lens.order`, and `currentLens` tells which one it became.
+    /// A Mac has no lens choice and only looks at `id`.
+    public func start(lens: Lens?, id: String? = nil) async throws {
         guard await AVCaptureDevice.requestAccess(for: .video) else { throw Failure.noPermission }
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             queue.async {
-                do { try self.configure(position, id); done.resume() } catch { done.resume(throwing: error) }
+                do { try self.configure(lens, id); done.resume() } catch { done.resume(throwing: error) }
             }
         }
     }
 
-    public func stop() { queue.async { if self.session.isRunning { self.session.stopRunning() } } }
+    /// Also while interrupted: otherwise the system would turn the camera back on when the interruption ends.
+    public func stop() {
+        queue.async {
+            if self.session.isRunning || self.wanted { self.session.stopRunning() }
+            self.wanted = false
+        }
+    }
 
-    private func configure(_ position: Position, _ id: String?) throws {
+    #if !os(iOS)
+    private func configure(_ lens: Lens?, _ id: String?) throws {
+        let position: Position = lens ?? .front == .front ? .front : .back
         guard let device = id.flatMap({ AVCaptureDevice(uniqueID: $0) }) ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position == .front ? .front : .back)
                 ?? AVCaptureDevice.default(for: .video) else { throw Failure.noCamera }
         self.device = device
-        currentID = device.uniqueID
-        try arrange(device, position)
+        lock.withLock { _status = Status(id: device.uniqueID) }
+        try arrange(device)
+        wanted = true
         #if os(macOS)
         // macOS falls back to the preset's format unless the device stays locked until the session runs.
         if let fast = Self.fastFormat(device), (try? device.lockForConfiguration()) != nil {
@@ -70,13 +136,14 @@ public final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferD
         let size = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
         let fps = device.activeVideoMinFrameDuration.seconds > 0 ? 1 / device.activeVideoMinFrameDuration.seconds : 30
         // macOS gives apps no control over the shutter.
-        summary = "\(device.localizedName), \(size.width)×\(size.height), up to \(Int(fps.rounded())) fps"
+        lock.withLock { _status.summary = "\(device.localizedName), \(size.width)×\(size.height), up to \(Int(fps.rounded())) fps" }
         #else
         session.startRunning()
         #endif
     }
+    #endif
 
-    private func arrange(_ device: AVCaptureDevice, _ position: Position) throws {
+    private func arrange(_ device: AVCaptureDevice) throws {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.inputs.forEach { session.removeInput($0) }
@@ -94,21 +161,7 @@ public final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferD
         AVCaptureDevice.isCenterStageEnabled = false
         #if os(iOS)
         session.sessionPreset = .inputPriority
-
-        let format = try Self.bestFormat(device)
-        try device.lockForConfiguration()
-        device.activeFormat = format
-        let fps = min(60, format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30)
-        let frame = CMTime(value: 1, timescale: CMTimeScale(fps))
-        device.activeVideoMinFrameDuration = frame
-        device.activeVideoMaxFrameDuration = frame
-        // A short shutter keeps fast hands sharp. The camera raises its sensitivity to compensate.
-        let shutter = CMTime(value: 1, timescale: 120)
-        device.activeMaxExposureDuration = CMTimeMaximum(shutter, format.minExposureDuration)
-        if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = false }
-        device.unlockForConfiguration()
-        let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        summary = "\(position.rawValue) camera, \(size.width)×\(size.height) at \(Int(fps)) fps, \(Int(format.videoFieldOfView))° wide, shutter up to 1/120 s"
+        try applyFormat(device)
 
         let rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
         self.rotation = rotation
@@ -124,6 +177,10 @@ public final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferD
             c.automaticallyAdjustsVideoMirroring = false
             c.isVideoMirrored = false
         }
+        #if os(iOS)
+        // Stabilization holds frames back, and crops and warps them.
+        if let c = output.connection(with: .video), c.isVideoStabilizationSupported { c.preferredVideoStabilizationMode = .off }
+        #endif
     }
 
     #if os(macOS)
@@ -139,24 +196,168 @@ public final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferD
     #endif
 
     #if os(iOS)
+    /// Only physical cameras. The dual and triple cameras would change lens on their own.
+    private static func device(for lens: Lens) -> AVCaptureDevice? {
+        let types: [AVCaptureDevice.DeviceType] = switch lens {
+        case .ultraWide: [.builtInUltraWideCamera]
+        case .wide: [.builtInWideAngleCamera]
+        case .telephoto: [.builtInTelephotoCamera]
+        // The widest first. TrueDepth pairs one lens with an infrared camera, so it cannot switch either.
+        case .front: [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTrueDepthCamera]
+        }
+        return AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: lens == .front ? .front : .back).devices.first
+    }
+
+    private static func find(_ lens: Lens?, _ id: String?) -> (device: AVCaptureDevice, lens: Lens, isFallback: Bool)? {
+        if let id, let d = AVCaptureDevice(uniqueID: id), !d.isVirtualDevice || d.deviceType == .builtInTrueDepthCamera {
+            return (d, d.position == .front ? .front : d.deviceType == .builtInUltraWideCamera ? .ultraWide : d.deviceType == .builtInTelephotoCamera ? .telephoto : .wide, false)
+        }
+        return Lens.order(from: lens).lazy.compactMap { l in device(for: l).map { ($0, l, l != lens ?? .preferred) } }.first
+    }
+
+    private func configure(_ lens: Lens?, _ id: String?) throws {
+        guard let found = Self.find(lens, id) else { throw Failure.noCamera }
+        device = found.device
+        lock.withLock { _status = Status(id: found.device.uniqueID, lens: found.lens, isFallback: found.isFallback) }
+        shutter = ShutterGovernor()
+        thermal.update(Self.heat, at: hostTime())
+        try arrange(found.device)
+        wanted = true
+        session.startRunning()
+    }
+
+    /// Takes effect at once when the camera is running.
+    public func setQuality(_ q: CameraQuality) {
+        queue.async {
+            self.quality = q
+            if self.wanted, let d = self.device { self.reformat(d) }
+        }
+    }
+
+    private static var heat: HeatLevel {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: .nominal
+        case .fair: .fair
+        case .serious: .serious
+        case .critical: .critical
+        @unknown default: .serious
+        }
+    }
+
+    /// Runs on the camera queue four times a second: cooler settings for a hot phone, a longer shutter for a dark room.
+    private func adapt() {
+        guard wanted, session.isRunning, let device else { return }
+        let now = hostTime()
+        if thermal.update(Self.heat, at: now) != appliedSteps { return reformat(device) }
+        let old = shutter.limit
+        guard shutter.update(iso: Double(device.iso), maxISO: Double(device.activeFormat.maxISO), offset: Double(device.exposureTargetOffset), at: now) != old,
+              (try? device.lockForConfiguration()) != nil else { return }
+        applyShutter(device)
+        device.unlockForConfiguration()
+        describe()
+    }
+
+    /// On failure the camera keeps its old format, and the next check tries again.
+    private func reformat(_ device: AVCaptureDevice) {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        try? applyFormat(device)
+    }
+
+    private func applyFormat(_ device: AVCaptureDevice) throws {
+        // The camera's own correction is the only one, so the picture and the points found in it agree.
+        let corrects = device.isGeometricDistortionCorrectionSupported
+        let choices = device.formats.map { f in
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            return FormatChoice(width: Int(d.width), height: Int(d.height), maxFPS: f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0,
+                                // Correction cuts off a little of the edges, and Apple reports what is left separately.
+                                fieldOfView: Double(corrects ? f.geometricDistortionCorrectedVideoFieldOfView : f.videoFieldOfView), isBinned: f.isVideoBinned,
+                                fullRange420: CMFormatDescriptionGetMediaSubType(f.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        }
+        guard let cool = FormatChooser.pick(from: choices, preference: quality),
+              let pick = FormatChooser.pick(from: choices, preference: thermal.quality(from: cool.quality)) else { throw Failure.noFormat }
+        let format = device.formats[pick.index]
+
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if device.activeFormat != format { device.activeFormat = format }
+        if corrects { device.isGeometricDistortionCorrectionEnabled = true }
+        // Fixed frame rate: it must not drop in dim light.
+        let fps = Double(pick.quality.fps)
+        var frame = CMTime(value: 1, timescale: CMTimeScale(fps))
+        if let range = format.videoSupportedFrameRateRanges.max(by: { $0.maxFrameRate < $1.maxFrameRate }) { frame = CMTimeMaximum(frame, range.minFrameDuration) }
+        device.activeVideoMinFrameDuration = frame
+        device.activeVideoMaxFrameDuration = frame
+        tune(device)
+        applyShutter(device)
+        appliedSteps = thermal.steps
+
+        let distortion: DistortionHandling = corrects ? (device.isGeometricDistortionCorrectionEnabled ? .correctedByCamera : .uncorrected)
+            : device.deviceType == .builtInUltraWideCamera ? .uncorrected : .notNeeded
+        lock.withLock { _status.format = choices[pick.index]; _status.fps = Int((1 / frame.seconds).rounded()); _status.distortion = distortion }
+        describe()
+    }
+
+    /// The device must be locked. Each setting is skipped where the lens lacks it.
+    private func tune(_ device: AVCaptureDevice) {
+        // 0.5x comes from the lens itself, never from zoom.
+        device.videoZoomFactor = 1
+        // Many ultrawide lenses have fixed focus and support no focus mode that moves.
+        if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+        if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = false }
+        if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
+        // HDR may merge two exposures, which doubles the edges of a fast hand.
+        device.automaticallyAdjustsVideoHDREnabled = false
+        if device.activeFormat.isVideoHDRSupported { device.isVideoHDREnabled = false }
+        // Switching the boost on or off can drop frames.
+        if device.isLowLightBoostSupported { device.automaticallyEnablesLowLightBoostWhenAvailable = false }
+    }
+
+    /// The device must be locked. The camera raises its sensitivity to make up for a short shutter. A new format resets this.
+    private func applyShutter(_ device: AVCaptureDevice) {
+        let limit = CMTime(value: 1, timescale: CMTimeScale((1 / shutter.limit).rounded())), f = device.activeFormat
+        device.activeMaxExposureDuration = CMTimeMinimum(CMTimeMaximum(limit, f.minExposureDuration), f.maxExposureDuration)
+    }
+
+    /// Brings the field of view and the summary up to date.
+    private func describe() {
+        let turned = Int(output.connection(with: .video)?.videoRotationAngle ?? 0) % 180 == 90
+        let limit = Int((1 / shutter.limit).rounded()), hot = appliedSteps > 0
+        lock.withLock {
+            guard let f = _status.format, let lens = _status.lens else { return }
+            _status.fieldOfView = f.fieldOfView > 0 ? FieldOfView.across(sensor: f.fieldOfView, width: f.width, height: f.height, turned: turned) : nil
+            var s = "\(lens.name)\(_status.isFallback ? " (the wanted lens is missing)" : ""), \(f.width)×\(f.height) at \(_status.fps) fps, \(Int(f.fieldOfView.rounded()))° wide"
+            switch _status.distortion {
+            case .correctedByCamera: s += ", straightened by the camera"
+            case .uncorrected: s += ", edges not straightened"
+            case .notNeeded: break
+            }
+            _status.summary = s + ", shutter up to 1/\(limit) s" + (hot ? ", lowered because the phone is hot" : "")
+        }
+    }
+
     private func applyRotation(_ angle: CGFloat) {
         guard let c = output.connection(with: .video), c.isVideoRotationAngleSupported(angle) else { return }
         c.videoRotationAngle = angle
+        describe()
     }
 
-    /// The widest view at 60 fps. More pixels than 1080p only add heat: the detector scales down anyway.
-    private static func bestFormat(_ device: AVCaptureDevice) throws -> AVCaptureDevice.Format {
-        let usable = device.formats.filter { f in
-            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-            return CMFormatDescriptionGetMediaSubType(f.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-                && d.height >= 720 && d.width <= 1920
+    @objc private func interrupted(_ n: Notification) { queue.async { self.onInterruption?(true) } }
+
+    /// The system restarts the session by itself.
+    @objc private func interruptionEnded(_ n: Notification) { queue.async { self.onInterruption?(false) } }
+
+    @objc private func failed(_ n: Notification) {
+        let wasReset = (n.userInfo?[AVCaptureSessionErrorKey] as? AVError)?.code == .mediaServicesWereReset
+        queue.async {
+            guard self.wanted, !self.session.isRunning else { return }
+            self.onInterruption?(true)
+            // Only this error is known to go away by starting again. Others could loop.
+            guard wasReset else { return }
+            self.session.startRunning()
+            if self.session.isRunning { self.onInterruption?(false) }
         }
-        func score(_ f: AVCaptureDevice.Format) -> (Int, Float, Int32) {
-            let fps = f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
-            return (fps >= 60 ? 1 : 0, f.videoFieldOfView.rounded(), -CMVideoFormatDescriptionGetDimensions(f.formatDescription).width)
-        }
-        guard let best = usable.max(by: { score($0) < score($1) }) else { throw Failure.noFormat }
-        return best
     }
     #endif
 
@@ -164,6 +365,10 @@ public final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferD
         guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         var time = CMSampleBufferGetPresentationTimeStamp(sample)
         if let clock = session.synchronizationClock { time = CMSyncConvertTime(time, from: clock, to: CMClockGetHostTimeClock()) }
+        #if os(iOS)
+        // After this frame, not inside its callback: a new format has to wait for the callback to finish.
+        if abs(time.seconds - lastCheck) >= 0.25 { lastCheck = time.seconds; queue.async { self.adapt() } }
+        #endif
         onFrame?(buffer, time.seconds, hostTime() - time.seconds)
     }
 
