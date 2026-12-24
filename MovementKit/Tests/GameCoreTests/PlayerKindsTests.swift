@@ -117,6 +117,14 @@ import Testing
         step(12); #expect(run.scores[0]!.hits == hits); #expect(run.time(at: now) > at + 5)
     }
 
+    @Test func aFrozenCameraDoesNotSwallowObstacles() {
+        let run = OverdriveRun(settings: OverdriveSettings(), seed: 3, spaces: [0: PlayerSpace(home: Vec(0.89, 0.3), torso: 0.2)], now: 0)
+        var d = Dodger(skill: .init(), seed: 3), rng = SeededRandom(3); let tracker = BodyTracker(); var now = 0.0
+        func step(_ s: Double) { for _ in 0..<Int(s * 30) { now += 1 / 30; run.update(tracker.update([d.body(run, player: 0, now: now).rawPose(noise: 0.01, using: &rng)], time: now), now: now) } }
+        for _ in 0..<6 { step(5); let t = run.time(at: now); now += 3; #expect(run.time(at: now) - t < 0.3) }
+        step(5); #expect(run.scores[0]!.hits <= 1); #expect(run.scores[0]!.faced > 5)
+    }
+
     @Test func aSavedRoundPlaysBackTheSame() throws {
         let spaces = [0: PlayerSpace(home: Vec(0.89, 0.3), torso: 0.2)], settings = OverdriveSettings(mode: .classic)
         let run = OverdriveRun(settings: settings, seed: 12, spaces: spaces, now: 100)

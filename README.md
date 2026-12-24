@@ -1,27 +1,19 @@
 # Movement
 
-A motion-game engine, and Lumen Run, the first game on it. A camera watches the player, the TV shows the game.
+Motion games for the living room. A camera films you, and you see yourself on the TV with the game drawn around your body.
+
+- **Overdrive**: obstacles fly at you. Lean, step, duck and fit through. Tutorial, Classic, Endless, Time Attack, Precision, Versus and Co-op.
+- **Lumen Run**: punch lights to the music. 1 or 2 players.
+
+Start it on the Mac with `Tools/play-on-mac.sh`. Playing, installing on the iPhone and the 0.5x lens: **PLAYTEST_GUIDE.md**. Design: **ARCHITECTURE.md**. What was measured: **TEST_RESULTS.md**. What is missing or unproven: **KNOWN_ISSUES.md**.
 
 ## Three ways to play
 
-1. **Mac only.** The Mac's camera tracks you and the Mac shows the game, full screen on a TV connected by HDMI. An iPhone can also be the Mac's camera through macOS itself (Continuity Camera), with nothing installed on it.
-2. **iPhone camera, game on the Mac.** The iPhone finds your body and sends only joint positions over Wi-Fi. The Mac shows up by itself, or scan its QR code. Known devices reconnect without asking. Packets are encrypted, never resent and never queued.
+1. **iPhone camera, game on the Mac (best).** The iPhone films with its rear 0.5x lens, finds your body, and sends both the picture and the joints to the Mac over your own Wi-Fi, encrypted. The Mac shows the game on the TV by HDMI. It connects by itself, or by QR code.
+2. **Mac only.** The Mac's camera films you.
 3. **iPhone only.** The whole game runs on the iPhone, mirrored to the TV with AirPlay.
 
-The first screen remembers the mode, camera, screen, players, level and TV delay. The native Apple TV app is paused: its code is kept and still builds, and its link is off unless the app starts with `-appleTVLink YES`.
-
-## Parts
-
-| Folder | Job | Knows nothing about |
-|---|---|---|
-| `MovementKit/Sources/MotionCore` | Tracking maths: matching, filtering, prediction, moves, metrics | camera, screens, games |
-| `MovementKit/Sources/MotionCapture` | Camera, body detectors, detector comparison | games, screens |
-| `MovementKit/Sources/GameCore` | Lumen Run rules, charts, the snapshot format | camera, drawing, network |
-| `MovementKit/Sources/GameRender` | Draws a snapshot | camera, network |
-| `MovementKit/Sources/PoseLink` | Encrypted iPhone-to-Mac link, and the older phone-to-TV link | what the packets mean |
-| `MovementKit/Sources/VideoLink` | Camera picture from iPhone to Mac: hardware codec, repair of lost pieces, pairing with bodies | sockets, screens, games |
-| `MediaPipeBackend` | Google MediaPipe behind the same detector interface | everything else |
-| `App`, `TV` | The iPhone app, and the TV app for Apple TV or a Mac | |
+Pictures never leave your own devices, and games never record them. The native Apple TV app is paused: its code still builds, and its link is off unless the app starts with `-appleTVLink YES`.
 
 ## How tracking works
 
@@ -30,7 +22,7 @@ The first screen remembers the mode, camera, screen, players, level and TV delay
 3. `BodyTracker` matches bodies to players by motion, size and shirt colour, undoes left/right limb swaps, drops impossible joints, smooths each joint according to its speed and confidence, and carries a joint for up to 0.15 s when the detector loses it.
 4. Once a game starts, players are locked. A passer-by cannot take a slot, and a player who leaves gets the same slot back.
 5. Smoothing adapts to how noisy each joint is: strong while still, light while fast. Hits have their own section below.
-6. Positions are drawn slightly ahead to hide delay. The lead is capped at 80 ms and damped.
+6. Over the live picture nothing is drawn ahead: graphics belong to the moment of the picture. Only the paused Apple TV app still looks ahead.
 7. Scoring compares a move with what the TV was showing at that moment, using the TV delay setting.
 
 ## How hits work

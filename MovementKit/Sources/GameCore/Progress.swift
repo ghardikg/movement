@@ -2,9 +2,9 @@ import Foundation
 import MotionCore
 
 public enum GameKind: String, Codable, CaseIterable, Sendable, Identifiable {
-    case overdrive, lumen, goal
+    case overdrive, lumen
     public var id: String { rawValue }
-    public var title: String { switch self { case .overdrive: "Overdrive"; case .lumen: "Lumen Run"; case .goal: "Goal Rush" } }
+    public var title: String { switch self { case .overdrive: "Overdrive"; case .lumen: "Lumen Run" } }
 }
 
 /// One finished round, whatever the game.
@@ -41,7 +41,6 @@ public struct Achievement: Sendable, Identifiable, Equatable {
         .init(id: "streak75", title: "Untouchable", detail: "75 in a row", symbol: "bolt.shield.fill", goal: 75) { Double($0.bestStreak) },
         .init(id: "dodge500", title: "Half a thousand", detail: "Dodge 500 obstacles", symbol: "square.stack.3d.forward.dottedline", goal: 500) { Double($0.goodByGame[GameKind.overdrive.rawValue] ?? 0) },
         .init(id: "orbs1000", title: "Light catcher", detail: "Hit 1,000 orbs", symbol: "circle.hexagongrid.fill", goal: 1000) { Double($0.goodByGame[GameKind.lumen.rawValue] ?? 0) },
-        .init(id: "saves300", title: "Safe hands", detail: "Save 300 shots", symbol: "hand.raised.fill", goal: 300) { Double($0.goodByGame[GameKind.goal.rawValue] ?? 0) },
         .init(id: "perfect250", title: "Precision", detail: "250 perfects", symbol: "scope", goal: 250) { Double($0.perfects) },
         .init(id: "hour", title: "Warm muscles", detail: "Play for an hour in total", symbol: "clock.fill", goal: 3600) { $0.seconds },
         .init(id: "days5", title: "Regular", detail: "Play on 5 days", symbol: "calendar", goal: 5) { Double($0.days.count) },

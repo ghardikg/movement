@@ -30,6 +30,8 @@ public struct StageLook: Sendable, Codable, Equatable {
     /// Fewer flashes and moving lines.
     public var isCalm = false
     public var theme = Theme.neon
+    /// Things farther away than the player pass behind them. Nil means off, which saved settings from before also mean.
+    public var hidesBehindPlayer: Bool?
     public init() {}
 }
 

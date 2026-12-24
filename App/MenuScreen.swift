@@ -13,7 +13,7 @@ struct MenuScreen: View {
         GeometryReader { geo in
             let s = Scale(geo.size)
             ZStack {
-                Tint.base
+                Tint.base.ignoresSafeArea()
                 switch model.screen {
                 case .progress: ProgressScreen(s: s, isTV: isTV)
                 case .settings: SettingsScreen(s: s)
@@ -30,12 +30,11 @@ struct MenuScreen: View {
 }
 
 extension GameKind {
-    static var ready: [GameKind] { [.overdrive, .lumen] }
+    static var ready: [GameKind] { allCases }
     var line: String {
         switch self {
         case .overdrive: "Obstacles fly at you. Get your whole body out of the way."
         case .lumen: "Punch the lights to the music. Duck, jump and lean past the rest."
-        case .goal: "Every shot is yours to save."
         }
     }
     var effort: String { self == .overdrive ? "High effort" : "Medium effort" }
@@ -56,7 +55,7 @@ private struct Lobby: View {
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity).clipped()
                 .overlay(LinearGradient(stops: [.init(color: Tint.base.opacity(0.97), location: 0), .init(color: Tint.base.opacity(0.86), location: 0.36), .init(color: Tint.base.opacity(0.05), location: 0.72)], startPoint: .leading, endPoint: .trailing))
                 .overlay(LinearGradient(stops: [.init(color: Tint.base.opacity(0.75), location: 0), .init(color: .clear, location: 0.2), .init(color: .clear, location: 0.6), .init(color: Tint.base.opacity(0.95), location: 1)], startPoint: .top, endPoint: .bottom))
-                .id(model.game).transition(.opacity).allowsHitTesting(false)
+                .id(model.game).transition(.opacity).allowsHitTesting(false).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 0) {
                 bar
                 Spacer(minLength: s(0.02))
@@ -207,7 +206,7 @@ private struct ProgressScreen: View {
                     if bests.isEmpty { Text("Finish a round and it appears here.").font(s.text(0.026)).foregroundStyle(.white.opacity(0.8)) }
                     ForEach(bests, id: \.key) { k, v in row(Self.title(k), "\(v)") }
                     Text("Achievements").font(s.text(0.03, .bold)).padding(.top, s(0.012))
-                    LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: s(0.014)), count: 3), spacing: s(0.014)) {
+                    LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: s(0.014)), count: 3), spacing: s(0.011)) {
                         ForEach(Achievement.all) { a in
                             let got = p.achievements[a.id] != nil
                             VStack(alignment: .leading, spacing: s(0.006)) {
@@ -215,7 +214,7 @@ private struct ProgressScreen: View {
                                 Text(a.detail).font(s.text(0.019)).foregroundStyle(.white.opacity(0.85)).lineLimit(1).minimumScaleFactor(0.7)
                                 ProgressView(value: a.progress(p)).tint(got ? Tint.amber : Tint.cyan)
                             }
-                            .padding(s(0.016)).frame(maxWidth: .infinity, alignment: .leading).background(Tint.panel, in: .rect(cornerRadius: s(0.014)))
+                            .padding(.horizontal, s(0.014)).padding(.vertical, s(0.011)).frame(maxWidth: .infinity, alignment: .leading).background(Tint.panel, in: .rect(cornerRadius: s(0.014)))
                         }
                     }
                 }.frame(maxWidth: .infinity)
@@ -279,6 +278,7 @@ private struct SettingsScreen: View {
                     head("Effects")
                     pick("Glow", [("Low", 0.7), ("Normal", 1.0), ("High", 1.3)], $model.look.brightness)
                     pick("Hand trails", [("On", true), ("Off", false)], $model.look.showsTrails)
+                    pick("Obstacles", [("In front of me", false), ("Behind me", true)], Binding(get: { model.look.hidesBehindPlayer ?? false }, set: { model.look.hidesBehindPlayer = $0 }))
                     pick("Flashes", [("Normal", false), ("Calm", true)], $model.look.isCalm)
                     line("Quality") {
                         Grid(alignment: .leading, horizontalSpacing: s(0.008), verticalSpacing: s(0.008)) {

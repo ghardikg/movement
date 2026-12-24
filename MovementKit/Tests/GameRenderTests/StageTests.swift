@@ -1,5 +1,6 @@
 import Arena
 import CoreGraphics
+import CoreVideo
 import Foundation
 import GameCore
 import MotionCore
@@ -46,6 +47,24 @@ import Testing
             for y in 0..<540 { for x in 0..<960 where px[(y * 960 + x) * 4 + 2] > 60 { lo = simd_min(lo, Vec(Double(x), Double(y))); hi = simd_max(hi, Vec(Double(x + 1), Double(y + 1))) } }
             let m = s.map(Vec(960, 540)), a = m.point(space.camera(c + Vec(-0.4, 0.25))), b = m.point(space.camera(c + Vec(0.4, -0.25)))
             #expect(simd_distance(lo, a) < 2.5, "\(lo) \(a)"); #expect(simd_distance(hi, b) < 2.5, "\(hi) \(b)")
+        }
+    }
+
+    @Test func farThingsGoBehindThePersonAndNearOnesInFront() throws {
+        let r = try #require(StageRenderer.shared), cam = SyntheticCamera(width: 960, height: 540)
+        // An outline that covers the left half of the filmed picture, which is the right half of the mirrored one.
+        var m: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 96, 54, kCVPixelFormatType_OneComponent8, [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &m)
+        let mask = try #require(m); CVPixelBufferLockBaseAddress(mask, [])
+        let base = CVPixelBufferGetBaseAddress(mask)!.assumingMemoryBound(to: UInt8.self), row = CVPixelBufferGetBytesPerRow(mask)
+        for y in 0..<54 { for x in 0..<96 { base[y * row + x] = x < 48 ? 255 : 0 } }
+        CVPixelBufferUnlockBaseAddress(mask, [])
+        for (z, hidden) in [(1.5, true), (-0.2, false)] {
+            var s = StageScene(image: cam.picture([]), mask: mask, aspect: cam.aspect, look: StageLook(), time: 0); s.dim = 0
+            for x in [0.6, 1.2] { s.sprite(.disc, at: SIMD3(x, 0.5, z), radius: 0.06, color: RGB(1, 0, 0), glow: 0) }
+            let px = try #require(r.pixels(s, width: 960, height: 540, quality: .performance))
+            func red(_ x: Range<Int>) -> Int { var n = 0; for y in 0..<540 { for i in x where px[(y * 960 + i) * 4 + 2] > 200 && px[(y * 960 + i) * 4 + 1] < 60 { n += 1 } }; return n }
+            #expect(red(0..<480) > 200); #expect((red(480..<960) < 20) == hidden)
         }
     }
 

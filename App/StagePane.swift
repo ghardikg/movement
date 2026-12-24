@@ -11,7 +11,9 @@ extension AppModel {
         let now = hostTime()
         // A lost picture on the way from the iPhone must not flash the screen black.
         if let i = frame?.image { lastPicture = (i, now) } else if now - lastPicture.time > 1 { lastPicture.image = nil }
-        var s = StageScene(image: lastPicture.image?.buffer, aspect: frame?.aspect ?? 16.0 / 9, fieldOfView: fieldOfView, look: look, time: now)
+        var mask: CameraImage?
+        if look.hidesBehindPlayer == true, phase == .playing, let i = lastPicture.image, let t = frame?.time { outline.add(i, time: t); mask = outline.mask(at: t) }
+        var s = StageScene(image: lastPicture.image?.buffer, mask: mask?.buffer, aspect: frame?.aspect ?? 16.0 / 9, fieldOfView: fieldOfView, look: look, time: now)
         if phase == .calibrating { s.dim = 0.05; s.blur = 0; zones(&s, now) } else if phase == .results { s.blur = max(s.blur, 0.4) } else if game == .overdrive, let run {
             var p = OverdrivePainter(look: look); p.showsDebug = showsHits
             p.paint(run, into: &s, now: now)
@@ -100,7 +102,8 @@ struct StagePane: View {
         guard model.game == .overdrive, let run = model.run else { return "" }
         if run.settings.mode == .versus {
             if let c = model.match?.champion { return "\(name(c, run)) wins the match" }
-            return run.winner.map { "\(name($0, run)) takes this round" } ?? "A tie. This round is played again"
+            let wins = model.match.map { m in "   " + run.seats.map { String(m.wins[$0] ?? 0) }.joined(separator: " : ") } ?? ""
+            return run.winner.map { "\(name($0, run)) takes this round\(wins)" } ?? "A tie. This round is played again"
         }
         if run.settings.mode == .coop { return "Team score \(run.scores.values.map(\.score).reduce(0, +))" }
         return run.settings.mode == .tutorial ? "Tutorial done" : ""

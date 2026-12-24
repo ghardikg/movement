@@ -76,6 +76,7 @@ final class AppModel {
     /// How many people the chosen game and mode are for.
     var activePlayers: Int { screen != .controller && game == .overdrive ? overdrive.mode.players : playerCount }
 
+    @ObservationIgnored let outline = PersonOutline()
     @ObservationIgnored var lastPicture: (image: CameraImage?, time: Double) = (nil, 0)
     @ObservationIgnored var run: OverdriveRun?
     @ObservationIgnored var log: OverdriveLog?
@@ -187,7 +188,6 @@ final class AppModel {
         #endif
         // A moment later, once the window exists.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { self.openRequestedScreen(); if self.handsFree, self.screen == .home { self.refreshMenuCamera() } } }
-        #if DEBUG
         // `-logTiming YES` prints every delay stage, the score and the phase every 2 seconds.
         if UserDefaults.standard.bool(forKey: "logTiming") {
             Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -202,11 +202,13 @@ final class AppModel {
                     #else
                     link = " \(self.controller.state)"
                     #endif
-                    print("TIMING \(self.screen) \(self.phase) fps \(Int(self.frame?.report.framesPerSecond ?? 0)) |", stages.joined(separator: ", "), "|", hits, link)
+                    let gpu = StageRenderer.shared.map { String(format: "graphics chip %.2f ms, outline %.1f ms, ", $0.gpuTime * 1000, self.outline.cost * 1000) } ?? ""
+                    print("TIMING \(gpu)\(self.screen) \(self.phase) fps \(Int(self.frame?.report.framesPerSecond ?? 0)) |", stages.joined(separator: ", "), "|", hits, link)
                     fflush(stdout)
                 }
             }
         }
+        #if DEBUG
         #if os(macOS)
         // `-shots <folder>` saves this window as a picture every 4 seconds, for checking layout.
         if let folder = UserDefaults.standard.string(forKey: "shots") {
@@ -694,11 +696,17 @@ final class AppModel {
         }
     }
 
+    /// `-demoLoop YES` starts over after every round, for long runs.
+    private func loopDemo() {
+        guard Self.isDemo, UserDefaults.standard.bool(forKey: "demoLoop") else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { MainActor.assumeIsolated { if self.phase == .results { self.overdrive.mode = [.classic, .timeAttack, .precision, .endless].randomElement()!; self.playAgain() } } }
+    }
+
     private func finishOverdrive(_ run: OverdriveRun) {
         let ids = run.seats, mode = run.settings.mode
         if mode == .versus { match?.finish(winner: run.winner) }
         cards = ids.enumerated().map { seat, id in RoundSummary.overdrive(run, player: id, name: household.profile(seat).name) }
-        gains = []
+        gains = []; loopDemo()
         if mode != .tutorial {
             for (seat, id) in ids.enumerated() {
                 let s = run.scores[id]!
@@ -713,7 +721,7 @@ final class AppModel {
 
     private func finishSong(_ song: LumenRun) {
         let ids = song.charts.keys.sorted { (spaces[$0]?.home.x ?? 0) < (spaces[$1]?.home.x ?? 0) }
-        cards = []; gains = []
+        cards = []; gains = []; loopDemo()
         for (seat, id) in ids.enumerated() {
             guard let s = song.scores[id] else { continue }
             let hit = s.total - s.counts[0], report = HitReport(song.records(id), score: s.score)
