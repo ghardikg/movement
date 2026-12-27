@@ -72,7 +72,7 @@ The link number is inside one computer and says nothing about Wi-Fi. Filling the
 
 ### First round
 
-Measured on Hardik's Mac, 23 December 2026. **Nothing here was measured on an iPhone.** The figures are drawn, not real people, so detector accuracy in a real room may differ a lot.
+Measured on one Mac, 23 December 2026. **Nothing here was measured on an iPhone.** The figures are drawn, not real people, so detector accuracy in a real room may differ a lot.
 
 | Rendered clip | Detector | Middle wrist error* | Wrists missed | Missed after tracker |
 |---|---|---|---|---|
