@@ -112,3 +112,7 @@ Tests (keep the build folder off the Desktop, since iCloud breaks code signing t
 Detector comparison on the Mac:
 
     Tools/compare_detectors.sh <work folder> <python with mediapipe> <folder with lite.task and full.task>
+
+## Licence
+
+MIT, see LICENSE. The Google body-tracking models are under the Apache License 2.0, see THIRD_PARTY_NOTICES.md.
